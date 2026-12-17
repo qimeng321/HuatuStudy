@@ -7,6 +7,16 @@ struct Extraction {
     var reports: [String: Obj] = [:]
     var history: [String: Obj] = [:]
     var fingerprints:Set<String> = []
+    var images:[String:String]=[:]
+    var annotations:[String:Obj]=[:]
+    var imports:[Obj]=[]
+    var exportsHistory:[Obj]=[]
+    var trash:[String:Obj]=[:]
+    var unknownResponses=0
+    var conflicts:[Obj]=[]
+    var revisions:[String:Int]=[:]
+    var exportedRevisions:[String:Int]=[:]
+    var sequence=0
     var relevant = 0
     var missingBodies = 0
     var rejectedResponses = 0
@@ -30,10 +40,15 @@ struct Extraction {
         if fingerprints.contains(digest){return false}
         guard let root=(try? JSONSerialization.jsonObject(with: cleanBytes)) as? Obj, let log=root["log"] as? Obj, let es=log["entries"] as? [Obj] else {throw Failure.invalid}
         fingerprints.insert(digest);files += 1; entries += es.count
+        let beforeCards=cards.count,beforeQuestions=questions.count,beforeReports=reports.count
+        sequence += 1
+        let oldImages=images.count
         for e in es {
-            guard let req=e["request"] as? Obj,let url=req["url"] as? String,let u=URL(string:url),u.host?.lowercased()=="ns.huatu.com" else{continue}
+            guard let req=e["request"] as? Obj,let url=req["url"] as? String,let u=URL(string:url),u.scheme=="https" else{continue}
             let path=u.path
-            guard path=="/q/v4/questions" || path.hasPrefix("/p/tutorship/practice/") || path.hasPrefix("/c/v1/tutorship/report/detail/") || path=="/c/v1/stage/report/list" else{continue}
+            if let response=e["response"] as? Obj,let status=response["status"] as? Int,(200..<300).contains(status),let content=response["content"] as? Obj,let mime=content["mimeType"] as? String,Self.allowedImage(mime),content["encoding"] as? String=="base64",let raw=content["text"] as? String,raw.count<12_000_000,let decoded=Data(base64Encoded:raw),Self.validImage(decoded),images.values.reduce(0,{$0+$1.utf8.count})+raw.utf8.count<80_000_000 {images[Self.imageKey(url)]=raw;continue}
+            guard u.host?.lowercased()=="ns.huatu.com" else{continue}
+            guard path=="/q/v4/questions" || path.hasPrefix("/p/tutorship/practice/") || path.hasPrefix("/c/v1/tutorship/report/detail/") || path=="/c/v1/stage/report/list" else{unknownResponses += 1;continue}
             relevant += 1
             guard let response=e["response"] as? Obj,let status=response["status"] as? Int,(200..<300).contains(status) else{rejectedResponses += 1;continue}
             guard let content=response["content"] as? Obj,let str=content["text"] as? String,!str.isEmpty else{missingBodies += 1;continue}
@@ -45,7 +60,11 @@ struct Extraction {
                         if let key=Self.id(q["id"]) {
                             var item=Self.pick(q,["stem","choices","answer","answerList","analysis","pointsName","difficult","difficultyScore","year","from","type","material","materials"])
                             if let m=material, item["material"] == nil {item["material"]=m}
-                            item["id"]=key; questions[key]=(questions[key] ?? [:]).merging(item.filter{!($0.value is NSNull) && (($0.value as? String)?.isEmpty != true)}){_,new in new}
+                            item["id"]=key
+                            let old=questions[key] ?? [:]
+                            for field in ["answer","answerList","analysis"] {if let a=old[field],let b=item[field],Self.present(b),!Self.equal(a,b),conflicts.count<1000 {conflicts.append(["questionId":key,"field":field,"previous":a,"incoming":b,"import":sequence])}}
+                            let merged=old.merging(item.filter{Self.present($0.value)}){_,new in new}
+                            if !Self.equal(old,merged){questions[key]=merged;for (cid,c) in cards where (c["questions"] as? [String] ?? []).contains(key){revisions[cid]=sequence}}
                         }
                         if let children=q["childrens"] as? [Obj] {collect(children,material:q["material"] ?? q["stem"] ?? material)}
                     }
@@ -56,13 +75,18 @@ struct Extraction {
                 let ids=raw.compactMap(Self.id); guard ids.count==raw.count else {skipped += 1; continue}
                 var card=Self.pick(data,["name","score","createTime","expendTime","answers","corrects","times","standardAnswers"])
                 card["id"]=id; card["questions"]=ids; card["right"]=data["rcount"]; card["wrong"]=data["wcount"]; card["unanswered"]=data["ucount"]; card["points"]=Self.clean(data["points"] ?? [])
-                cards[id]=(cards[id] ?? [:]).merging(card.filter{!($0.value is NSNull)}){_,new in new}
+                let old=cards[id] ?? trash[id] ?? [:]
+                let merged=old.merging(card.filter{Self.present($0.value)}){_,new in new}
+                if trash[id] != nil {trash[id]=merged} else {cards[id]=merged}
+                if !Self.equal(old,merged){revisions[id]=sequence}
             } else if path.hasPrefix("/c/v1/tutorship/report/detail/") {
-                if let id=path.split(separator:"/").last.map(String.init) {reports[id]=Self.clean(data) as? Obj ?? [:]}
+                if let id=path.split(separator:"/").last.map(String.init) {reports[id]=(reports[id] ?? [:]).merging(Self.clean(data) as? Obj ?? [:]){old,new in Self.present(new) ? new:old}}
             } else {
                 for r in data["list"] as? [Obj] ?? [] {if let id=Self.id(r["reportId"]) {history[id]=Self.clean(r) as? Obj ?? [:]}}
             }
         }
+        if images.count != oldImages {for key in cards.keys {revisions[key]=sequence}}
+        imports.append(["date":ISO8601DateFormatter().string(from:Date()),"files":1,"requests":es.count,"newCards":cards.count-beforeCards,"newQuestions":questions.count-beforeQuestions,"newReports":reports.count-beforeReports,"sequence":sequence])
         return true
     }
     static func at(_ a: Any?, _ i: Int) -> Any? {guard let a=a as? [Any], a.indices.contains(i) else{return nil}; return a[i]}
@@ -79,14 +103,14 @@ struct Extraction {
             c["questionCount"]=ids.count; c["items"]=ids.enumerated().compactMap { i,id -> Obj? in
                 let status=Self.at(corrects,i) as? Int; if wrongOnly && status != 2 {return nil}
                 var item:Obj=["number":i+1,"questionId":id,"questionAvailable":questions[id] != nil]
-                item["myAnswer"]=Self.at(answers,i);item["correctStatus"]=status;item["seconds"]=Self.at(times,i);item["standardAnswer"]=sm[id];item["question"]=questions[id];return item
+                item["myAnswer"]=Self.at(answers,i);item["correctStatus"]=status;item["seconds"]=Self.at(times,i);item["standardAnswer"]=sm[id];item["question"]=questions[id];item["annotation"]=annotations[id];return item
             };return c
         }
         let selectedCards=cards.filter{cardIDs?.contains($0.key) ?? true}
         let count=selectedCards.values.reduce(0){$0+($1["questions"] as? [String] ?? []).count}
         let matched=selectedCards.values.reduce(0){n,c in n+(c["questions"] as? [String] ?? []).filter{questions[$0] != nil}.count}
         let used=Set(cards.values.flatMap{$0["questions"] as? [String] ?? []})
-        return ["schemaVersion":1,"source":"华图在线个人学习记录（本地HAR）","wrongOnly":wrongOnly,"practices":practices,"dailyReports":reports,"reportHistory":history,"unmatchedQuestions":(wrongOnly || cardIDs != nil) ? [] : questions.keys.sorted().filter{!used.contains($0)}.compactMap{questions[$0]},"summary":["files":files,"entries":entries,"matched":matched,"questionCount":count,"wrongCount":selectedCards.values.reduce(0){$0+($1["wrong"] as? Int ?? 0)},"skippedResponses":skipped,"relevantResponses":relevant,"missingBodies":missingBodies,"rejectedResponses":rejectedResponses]]
+        return ["schemaVersion":1,"dataCoverage":"缺失不等于未学习；作答用时不是总学习时长。","source":"华图在线个人学习记录（本地HAR）","wrongOnly":wrongOnly,"practices":practices,"dailyReports":reports,"reportHistory":history,"unmatchedQuestions":(wrongOnly || cardIDs != nil) ? [] : questions.keys.sorted().filter{!used.contains($0)}.compactMap{questions[$0]},"summary":["files":files,"entries":entries,"matched":matched,"questionCount":count,"wrongCount":selectedCards.values.reduce(0){$0+($1["wrong"] as? Int ?? 0)},"skippedResponses":skipped,"relevantResponses":relevant,"missingBodies":missingBodies,"rejectedResponses":rejectedResponses]]
     }
     func markdown(wrongOnly: Bool, cardIDs:Set<String>?=nil) -> String {
         let result=export(wrongOnly:wrongOnly,cardIDs:cardIDs);let summary=result["summary"] as? Obj ?? [:];var out="# 华图个性化辅导 · 学习数据\n\n练习 \((result["practices"] as? [Obj] ?? []).count) 套；原始题量 \(Self.value(summary["questionCount"]))；错题 \(Self.value(summary["wrongCount"]))；题目匹配 \(Self.value(summary["matched"]))/\(Self.value(summary["questionCount"]))。\n答案编码保留原始值（单选 1/2/3/4 对应 A/B/C/D）；状态 1 正确、2 错误，其余保留原值。\n\n"
@@ -97,6 +121,7 @@ struct Extraction {
                 if q.isEmpty {out += "【缺少试题详情，请补抓解析页面】\n"}
                 if let material=q["material"] {out += "材料："+Self.plain(Self.value(material))+"\n"}
                 out += Self.plain(Self.value(q["stem"]))+"\n";for (i,choice) in (q["choices"] as? [String] ?? []).enumerated(){out += "\(i+1). \(Self.plain(choice))\n"}
+                if let a=item["annotation"] as? Obj {out += "个人与AI记录："+Self.value(a)+"\n"}
                 out += "我的答案：\(Self.value(item["myAnswer"]))；标准答案：\(Self.value(item["standardAnswer"] ?? q["answer"]))；状态：\(Self.value(item["correctStatus"]))；用时：\(Self.value(item["seconds"]))秒\n知识点：\(Self.value(q["pointsName"]))\n解析：\(Self.plain(Self.value(q["analysis"])))\n\n"
             }
         }
