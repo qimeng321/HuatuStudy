@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 
 @main struct HuatuStudyApp: App { var body: some Scene { WindowGroup { ContentView() } } }
 struct ContentView: View {
@@ -9,6 +10,9 @@ struct ContentView: View {
     @State private var wrongOnly=true
     @State private var message="导入 Reqable 导出的 HAR，可一次选择多份文件。"
     @State private var exports:[URL]=[]
+    @State private var pending:[(String,Data)]=[]
+    @State private var importErrors:[String]=[]
+    @State private var showError=false
     var body: some View {
         NavigationStack {
             List {
@@ -17,6 +21,7 @@ struct ContentView: View {
                     Text("本地解析 · 无需账号密码 · 不连接服务器").font(.subheadline).foregroundStyle(.secondary)
                     Button { importing=true } label:{ Label("导入抓包文件",systemImage:"square.and.arrow.down").frame(maxWidth:.infinity) }.buttonStyle(.borderedProminent).disabled(busy)
                     if busy {ProgressView("正在处理")}; Text(message).font(.footnote).foregroundStyle(.secondary)
+                    Text("支持 .har、.json 及无扩展名文件；先在 Reqable 中保存到「文件」。").font(.caption).foregroundStyle(.secondary)
                 }.padding(.vertical,8) }
                 Section("提取结果") {
                     LabeledContent("已导入文件",value:"\(model.files)")
@@ -37,17 +42,87 @@ struct ContentView: View {
                     ForEach(exports,id:\.self) { url in ShareLink(item:url) { Label("分享 \(url.pathExtension.uppercased()) 至 ChatGPT",systemImage:"square.and.arrow.up") } }
                     Text("分享时选择 ChatGPT；如果未出现，先存储到文件，再在项目聊天中上传。图片保留链接，尚未下载。请仅用于自己的学习。") .font(.footnote).foregroundStyle(.secondary)
                 }
-                Section { Button("清空本次数据",role:.destructive){model=Extraction();exports=[];message="已清空内存中的提取结果。"}.disabled(busy) }
-            }.navigationTitle("学情助手").fileImporter(isPresented:$importing,allowedContentTypes:[.item],allowsMultipleSelection:true){ result in
-                switch result {case .failure(let e):message=e.localizedDescription;case .success(let urls): load(urls)}
+                Section { Button("清空本次数据",role:.destructive){model=Extraction();exports=[];pending=[];importErrors=[];message="已清空内存中的提取结果。"}.disabled(busy) }
+            }.navigationTitle("学情助手").sheet(isPresented:$importing) {
+                DocumentPicker(onPick: { urls in
+                    importErrors=[]
+                    importing=false
+                    load(urls)
+                }, onCancel: { importing=false; message="已取消选择文件" })
+                .ignoresSafeArea()
             }
+            .onOpenURL { url in if url.isFileURL { if !busy {importErrors=[]}; load([url]) } }
+            .alert("导入提示",isPresented:$showError) { Button("确定",role:.cancel){} } message:{ Text(importErrors.joined(separator:"\n")) }
         }
     }
+    // Copy bytes while the picker/open-in URL is still valid. Raw HAR never leaves memory.
     func load(_ urls:[URL]) {
-        busy=true;exports=[];let initial=model
-        Task { let result=await Task.detached(priority:.userInitiated) { () -> (Extraction,[String]) in
-            var m=initial;var errors=[String]();for u in urls {let access=u.startAccessingSecurityScopedResource();defer {if access {u.stopAccessingSecurityScopedResource()}};do {let size=try u.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0;guard size<=100_000_000 else {throw Extraction.Failure.tooLarge};try m.add(Data(contentsOf:u))}catch{errors.append(u.lastPathComponent+": "+error.localizedDescription)}};return (m,errors)
-        }.value;model=result.0;message=result.1.isEmpty ? "导入完成；重复答题卡和题目按ID合并。" : result.1.joined(separator:"\n");busy=false }
+        exports=[]
+        for u in urls {
+            let access=u.startAccessingSecurityScopedResource()
+            defer { if access { u.stopAccessingSecurityScopedResource() } }
+            do {
+                let values=try u.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey])
+                if values.isRegularFile == false { throw CocoaError(.fileReadUnsupportedScheme) }
+                if let size=values.fileSize, size > 100_000_000 {throw Extraction.Failure.tooLarge}
+                let bytes=try Data(contentsOf:u)
+                if bytes.count > 100_000_000 {throw Extraction.Failure.tooLarge}
+                pending.append((u.lastPathComponent,bytes))
+            } catch {
+                importErrors.append("\(u.lastPathComponent)：读取失败（\(error.localizedDescription)）")
+            }
+        }
+        processPending()
+    }
+    func processPending() {
+        guard !busy else{return}
+        guard !pending.isEmpty else {
+            if !importErrors.isEmpty {message=importErrors.joined(separator:"\n");showError=true}
+            return
+        }
+        busy=true
+        let batch=pending; pending=[]
+        let initial=model
+        Task {
+            let result=await Task.detached(priority:.userInitiated) { () -> (Extraction,[String]) in
+                var m=initial; var errors=[String]()
+                for (name,bytes) in batch {
+                    do {
+                        var clean=bytes
+                        if clean.starts(with:[0xEF,0xBB,0xBF]) {clean=Data(clean.dropFirst(3))}
+                        try m.add(clean)
+                    } catch {errors.append("\(name)：解析失败（\(error.localizedDescription)）")}
+                }
+                return (m,errors)
+            }.value
+            model=result.0
+            importErrors.append(contentsOf:result.1)
+            busy=false
+            if !importErrors.isEmpty {message=importErrors.joined(separator:"\n");showError=true}
+            else if model.cards.isEmpty && model.questions.isEmpty && model.reports.isEmpty {message="文件已读取，但未发现支持的华图报告或试题响应。请确认导出含 HTTPS 响应正文的 HAR。"}
+            else {message="导入完成：\(model.files) 份文件，\(model.entries) 条请求，\(model.skipped) 条响应未解析。"}
+            if !pending.isEmpty {processPending()}
+        }
     }
     func makeExport(){do {let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true);try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true);let j=dir.appendingPathComponent("华图学习数据.json"),m=dir.appendingPathComponent("华图学习报告.md");try JSONSerialization.data(withJSONObject:model.export(wrongOnly:wrongOnly),options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]).write(to:j,options:.atomic);try model.markdown(wrongOnly:wrongOnly).write(to:m,atomically:true,encoding:.utf8);exports=[j,m];message="导出完成，选择文件分享。"}catch{message=error.localizedDescription}}
+}
+
+struct DocumentPicker: UIViewControllerRepresentable {
+    let onPick: ([URL])->Void
+    let onCancel: ()->Void
+    func makeCoordinator()->Coordinator {Coordinator(parent:self)}
+    func makeUIViewController(context:Context)->UIDocumentPickerViewController {
+        let har=UTType(filenameExtension:"har") ?? .data
+        let controller=UIDocumentPickerViewController(forOpeningContentTypes:[.data,.item,.json,har],asCopy:true)
+        controller.allowsMultipleSelection=true
+        controller.delegate=context.coordinator
+        return controller
+    }
+    func updateUIViewController(_ uiViewController:UIDocumentPickerViewController,context:Context) {}
+    final class Coordinator:NSObject,UIDocumentPickerDelegate {
+        var parent:DocumentPicker
+        init(parent:DocumentPicker){self.parent=parent}
+        func documentPicker(_ controller:UIDocumentPickerViewController,didPickDocumentsAt urls:[URL]){parent.onPick(urls)}
+        func documentPickerWasCancelled(_ controller:UIDocumentPickerViewController){parent.onCancel()}
+    }
 }

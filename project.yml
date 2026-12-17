@@ -5,18 +5,33 @@ options:
 settings:
   base:
     SWIFT_VERSION: '5.0'
-    MARKETING_VERSION: '0.1.0'
-    CURRENT_PROJECT_VERSION: '1'
+    MARKETING_VERSION: '0.1.1'
+    CURRENT_PROJECT_VERSION: '2'
 targets:
   HuatuStudy:
     type: application
     platform: iOS
     sources: [App]
+    info:
+      path: AppInfo.plist
+      properties:
+        CFBundleDisplayName: 学情助手
+        UILaunchScreen: {}
+        LSSupportsOpeningDocumentsInPlace: false
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: HTTP Archive
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.qimeng321.http-archive, public.json]
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.qimeng321.http-archive
+            UTTypeDescription: HTTP Archive
+            UTTypeConformsTo: [public.json, public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [har]
+              public.mime-type: [application/har+json]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.qimeng321.huatustudy
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: 学情助手
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
         TARGETED_DEVICE_FAMILY: '1,2'
         CODE_SIGNING_ALLOWED: NO
