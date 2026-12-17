@@ -17,6 +17,9 @@ struct Extraction {
     var revisions:[String:Int]=[:]
     var exportedRevisions:[String:Int]=[:]
     var sequence=0
+    var provenance:[String:[String:Int]]=[:]
+    var paperMetadata:[String:Obj]=[:]
+    var reportAnnotations:[String:Obj]=[:]
     var relevant = 0
     var missingBodies = 0
     var rejectedResponses = 0
@@ -39,10 +42,19 @@ struct Extraction {
         let digest=SHA256.hash(data:cleanBytes).map{String(format:"%02x",$0)}.joined()
         if fingerprints.contains(digest){return false}
         guard let root=(try? JSONSerialization.jsonObject(with: cleanBytes)) as? Obj, let log=root["log"] as? Obj, let es=log["entries"] as? [Obj] else {throw Failure.invalid}
+        return try ingest(es,digest:digest)
+    }
+    @discardableResult mutating func ingest(_ es:[Obj],digest:String) throws -> Bool {
+        guard !fingerprints.contains(digest) else{return false}
         fingerprints.insert(digest);files += 1; entries += es.count
         let beforeCards=cards.count,beforeQuestions=questions.count,beforeReports=reports.count
         sequence += 1
         let oldImages=images.count
+        processEntries(es)
+        finishImport(beforeCards:beforeCards,beforeQuestions:beforeQuestions,beforeReports:beforeReports,oldImages:oldImages,count:es.count)
+        return true
+    }
+    mutating func processEntries(_ es:[Obj]) {
         for e in es {
             guard let req=e["request"] as? Obj,let url=req["url"] as? String,let u=URL(string:url),u.scheme=="https" else{continue}
             let path=u.path
@@ -64,6 +76,7 @@ struct Extraction {
                             let old=questions[key] ?? [:]
                             for field in ["answer","answerList","analysis"] {if let a=old[field],let b=item[field],Self.present(b),!Self.equal(a,b),conflicts.count<1000 {conflicts.append(["questionId":key,"field":field,"previous":a,"incoming":b,"import":sequence])}}
                             let merged=old.merging(item.filter{Self.present($0.value)}){_,new in new}
+                            track("question:"+key,old:old,new:merged)
                             if !Self.equal(old,merged){questions[key]=merged;for (cid,c) in cards where (c["questions"] as? [String] ?? []).contains(key){revisions[cid]=sequence}}
                         }
                         if let children=q["childrens"] as? [Obj] {collect(children,material:q["material"] ?? q["stem"] ?? material)}
@@ -77,6 +90,7 @@ struct Extraction {
                 card["id"]=id; card["questions"]=ids; card["right"]=data["rcount"]; card["wrong"]=data["wcount"]; card["unanswered"]=data["ucount"]; card["points"]=Self.clean(data["points"] ?? [])
                 let old=cards[id] ?? trash[id] ?? [:]
                 let merged=old.merging(card.filter{Self.present($0.value)}){_,new in new}
+                track("practice:"+id,old:old,new:merged)
                 if trash[id] != nil {trash[id]=merged} else {cards[id]=merged}
                 if !Self.equal(old,merged){revisions[id]=sequence}
             } else if path.hasPrefix("/c/v1/tutorship/report/detail/") {
@@ -85,10 +99,12 @@ struct Extraction {
                 for r in data["list"] as? [Obj] ?? [] {if let id=Self.id(r["reportId"]) {history[id]=Self.clean(r) as? Obj ?? [:]}}
             }
         }
-        if images.count != oldImages {for key in cards.keys {revisions[key]=sequence}}
-        imports.append(["date":ISO8601DateFormatter().string(from:Date()),"files":1,"requests":es.count,"newCards":cards.count-beforeCards,"newQuestions":questions.count-beforeQuestions,"newReports":reports.count-beforeReports,"sequence":sequence])
-        return true
     }
+    mutating func finishImport(beforeCards:Int,beforeQuestions:Int,beforeReports:Int,oldImages:Int,count:Int){
+        if images.count != oldImages {for key in cards.keys {revisions[key]=sequence}}
+        imports.append(["date":ISO8601DateFormatter().string(from:Date()),"files":1,"requests":count,"newCards":cards.count-beforeCards,"newQuestions":questions.count-beforeQuestions,"newReports":reports.count-beforeReports,"sequence":sequence])
+    }
+    mutating func track(_ key:String,old:Obj,new:Obj){var sources=provenance[key] ?? [:];for (field,value) in new where old[field].map({!Self.equal($0,value)}) ?? true{sources[field]=sequence};provenance[key]=sources}
     static func at(_ a: Any?, _ i: Int) -> Any? {guard let a=a as? [Any], a.indices.contains(i) else{return nil}; return a[i]}
     static func value(_ a: Any?) -> String {guard let a=a else{return "未捕获"}; if let s=a as? String {return s}; if let a=a as? [Any] {return a.map{value($0)}.joined(separator:", ")};return String(describing:a)}
     static func plain(_ s: String) -> String {

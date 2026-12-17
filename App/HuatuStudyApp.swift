@@ -20,12 +20,12 @@ let tintBackground=Color(uiColor:.systemGroupedBackground)
     private var cancelled=false
     func restore(){
         guard !loaded else{return};loaded=true;Diagnostics.shared.add(.started)
-        do{model=try StudyStore.load();Diagnostics.shared.add(.storageLoaded,["cards":model.cards.count,"reports":model.reports.count])}
+        do{model=try StudyStore.load();undo=try StudyStore.loadUndo();Diagnostics.shared.add(.storageLoaded,["cards":model.cards.count,"reports":model.reports.count])}
         catch{storageFailed=true;self.error="本地记录读取失败，已保护原文件。请通过备份恢复。"}
     }
-    func commit(_ next:Extraction)->Bool {
+    func commit(_ next:Extraction,undoSnapshot:Extraction?=nil)->Bool {
         guard !storageFailed else{error="本地存储异常，请先恢复备份。";return false}
-        do{try StudyStore.save(next);model=next;Diagnostics.shared.add(.storageSaved,["cards":model.cards.count,"reports":model.reports.count]);return true}
+        do{try StudyStore.save(next,undo:undoSnapshot);model=next;Diagnostics.shared.add(.storageSaved,["cards":model.cards.count,"reports":model.reports.count]);return true}
         catch{self.error="保存失败，原记录保留。";Diagnostics.shared.add(.storageFailure,["code":(error as NSError).code]);return false}
     }
     func cancel(){cancelled=true;message="取消后不保存本批次"}
@@ -44,16 +44,26 @@ let tintBackground=Color(uiColor:.systemGroupedBackground)
                         let access=u.startAccessingSecurityScopedResource();defer{if access{u.stopAccessingSecurityScopedResource()}}
                         let attrs=try u.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey])
                         guard attrs.isRegularFile != false else{throw Extraction.Failure.invalid}
-                        guard (attrs.fileSize ?? 0)<=100_000_000 else{throw Extraction.Failure.tooLarge}
-                        let bytes=try Data(contentsOf:u)
-                        var m=snapshot;let changed=try m.add(bytes);return (m,changed)
+                        if u.pathExtension.lowercased()=="zip" {
+                            var m=snapshot,changed=false
+                            let parts=try ArchiveFiles.entries(u){name in let ext=(name as NSString).pathExtension.lowercased();return ext=="har" || ext=="json" || ext.isEmpty}
+                            guard !parts.isEmpty else{throw Extraction.Failure.invalid}
+                            for (_,bytes) in parts{
+                                let temp=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                                try bytes.write(to:temp,options:[.atomic,.completeFileProtectionUnlessOpen])
+                                defer{try? FileManager.default.removeItem(at:temp)}
+                                let result=try HARStream.add(temp,to:m);m=result.0;changed=changed || result.1
+                            }
+                            return (m,changed)
+                        }
+                        return try HARStream.add(u,to:snapshot)
                     }.value
                     staged=result.0;if !result.1{dup+=1}
                 }catch{failures.append("第\(i+1)份：\(error.localizedDescription)")}
                 progress=Double(i+1)/Double(max(1,urls.count))
             }
             if cancelled{message="已取消，本批未保存"}
-            else if commit(staged){undo=prior;message="新增 \(staged.files-prior.files) 份 · 重复 \(dup) 份 · 失败 \(failures.count) 份";if staged.relevant==prior.relevant && dup==0{message+="；未发现新增支持的业务响应"}}
+            else if commit(staged,undoSnapshot:prior){undo=prior;message="新增 \(staged.files-prior.files) 份 · 重复 \(dup) 份 · 失败 \(failures.count) 份";if staged.relevant==prior.relevant && dup==0{message+="；未发现新增支持的业务响应"}}
             if !failures.isEmpty{error=failures.joined(separator:"\n")}
             Diagnostics.shared.add(.importBatch,["added":model.files-prior.files,"duplicates":dup,"errors":failures.count])
             busy=false
@@ -93,12 +103,19 @@ let tintBackground=Color(uiColor:.systemGroupedBackground)
             try body.write(to:md,atomically:true,encoding:.utf8)
             let csv=d.appendingPathComponent("练习统计.csv")
             func quote(_ s:String)->String{let safe=(s.first.map{"=+-@\t\r".contains($0)} ?? false) ? "'"+s:s;return "\""+safe.replacingOccurrences(of:"\"",with:"\"\"")+"\""}
-            let rows=m.cards.keys.sorted().compactMap{id -> String? in guard let c=m.cards[id] else{return nil};return [m.dayFor(c),Extraction.value(c["name"]),m.subject(c),String((c["questions"] as? [String] ?? []).count),Extraction.value(c["right"]),Extraction.value(c["wrong"]),Extraction.value(c["expendTime"])].map(quote).joined(separator:",")}
+            let values=m.cards.keys.sorted().compactMap{id -> [String]? in guard let c=m.cards[id] else{return nil};return [m.dayFor(c),Extraction.value(c["name"]),m.subject(c),String((c["questions"] as? [String] ?? []).count),Extraction.value(c["right"]),Extraction.value(c["wrong"]),Extraction.value(c["expendTime"]) ]}
+            let rows=values.map{$0.map(quote).joined(separator:",")}
             try ("\u{FEFF}日期,练习,学科,题量,正确,错误,作答秒数\n"+rows.joined(separator:"\n")).write(to:csv,atomically:true,encoding:.utf8)
             let pdf=d.appendingPathComponent("学习报告.pdf")
             try ReportPDF.write(body,items:items,images:m.images,to:pdf)
-            shareFiles=[json,md,pdf,csv];preview=body
-            message="已生成4种文件。分享成功后可手动标记已导出。"
+            let xlsx=d.appendingPathComponent("练习统计.xlsx")
+            try Workbook.write([["日期","练习","学科","题量","正确","错误","作答秒数"]]+values,to:xlsx)
+            let zip=d.appendingPathComponent("AI学情分析包.zip")
+            var contents=[("manifest.json",try JSONSerialization.data(withJSONObject:["schema":"huatustudy.bundle.v1","scope":range,"analysisTask":mode,"quality":m.quality(ids)])),("practices.json",try JSONSerialization.data(withJSONObject:output["practices"] ?? [])),("reports.json",try JSONSerialization.data(withJSONObject:m.reports)),("analysis.md",Data(body.utf8))]
+            for (key,raw) in m.images where keys.contains(key){if let bytes=Data(base64Encoded:raw){let ext=bytes.starts(with:[137,80]) ? "png":bytes.starts(with:[255,216]) ? "jpg":bytes.starts(with:[71,73]) ? "gif":"webp";contents.append(("images/"+key+"."+ext,bytes))}}
+            try ArchiveFiles.write(contents,to:zip)
+            shareFiles=[json,md,pdf,csv,xlsx,zip];preview=body
+            message="已生成6种文件。分享成功后可手动标记已导出。"
             Diagnostics.shared.add(.exportFinished,["cards":ids.count,"wrongOnly":wrong ? 1:0])
         }catch{self.error="导出失败：\(error.localizedDescription)";Diagnostics.shared.add(.exportFailed)}
     }
@@ -154,7 +171,7 @@ struct DocumentPicker:UIViewControllerRepresentable {
     let onCancel:()->Void
     func makeCoordinator()->Coordinator{Coordinator(self)}
     func makeUIViewController(context:Context)->UIDocumentPickerViewController{
-        let c=UIDocumentPickerViewController(forOpeningContentTypes:[.data,.item,.json,UTType(filenameExtension:"har") ?? .data],asCopy:true);c.allowsMultipleSelection=true;c.delegate=context.coordinator;return c
+        let c=UIDocumentPickerViewController(forOpeningContentTypes:[.data,.item,.json,.zip,UTType(filenameExtension:"har") ?? .data],asCopy:true);c.allowsMultipleSelection=true;c.delegate=context.coordinator;return c
     }
     func updateUIViewController(_ uiViewController:UIDocumentPickerViewController,context:Context){}
     final class Coordinator:NSObject,UIDocumentPickerDelegate{
