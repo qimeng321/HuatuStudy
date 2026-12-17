@@ -13,17 +13,24 @@ struct ContentView: View {
     @State private var pending:[(String,Data)]=[]
     @State private var importErrors:[String]=[]
     @State private var showError=false
+    @State private var showLogin=false
+    @AppStorage("huatuCourseNumber") private var courseNumber=""
     var body: some View {
         NavigationStack {
             List {
                 Section { VStack(alignment:.leading,spacing:10) {
                     Text("把刷题记录交给 ChatGPT").font(.title2.bold())
-                    Text("本地解析 · 无需账号密码 · 不连接服务器").font(.subheadline).foregroundStyle(.secondary)
+                    Text("本地解析 · 官方网页授权测试").font(.subheadline).foregroundStyle(.secondary)
                     Button { importing=true } label:{ Label("导入抓包文件",systemImage:"square.and.arrow.down").frame(maxWidth:.infinity) }.buttonStyle(.borderedProminent).disabled(busy)
                     if busy {ProgressView("正在处理")}; Text(message).font(.footnote).foregroundStyle(.secondary)
                     Text("支持 .har、.json 及无扩展名文件；先在 Reqable 中保存到「文件」。").font(.caption).foregroundStyle(.secondary)
                 }.padding(.vertical,8) }
+                Section("华图账号 · 实验功能") {
+                    Button { showLogin=true } label:{Label("官方网页登录 / 同步测试",systemImage:"person.crop.circle.badge.checkmark")}.disabled(busy)
+                    Text("仅通过官方网页正常登录，测试读取本人辅导报告。若官方会话不适用，停止同步并继续使用 HAR。").font(.caption).foregroundStyle(.secondary)
+                }
                 Section("提取结果") {
+                    LabeledContent("在线读取请求",value:"\(model.onlineRequests)")
                     LabeledContent("已导入文件",value:"\(model.files)")
                     LabeledContent("练习套数",value:"\(model.cards.count)")
                     LabeledContent("答题记录",value:"\(model.questionCount)")
@@ -38,7 +45,7 @@ struct ContentView: View {
                 } }
                 Section("导出") {
                     Toggle("仅导出错题（每日报告仍保留）",isOn:$wrongOnly).onChange(of:wrongOnly){_ in exports=[]}
-                    Button("生成 JSON + Markdown") { makeExport() }.disabled(busy || model.files==0)
+                    Button("生成 JSON + Markdown") { makeExport() }.disabled(busy || (model.files==0 && model.onlineRequests==0))
                     ForEach(exports,id:\.self) { url in ShareLink(item:url) { Label("分享 \(url.pathExtension.uppercased()) 至 ChatGPT",systemImage:"square.and.arrow.up") } }
                     Text("分享时选择 ChatGPT；如果未出现，先存储到文件，再在项目聊天中上传。图片保留链接，尚未下载。请仅用于自己的学习。") .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -50,6 +57,12 @@ struct ContentView: View {
                     load(urls)
                 }, onCancel: { importing=false; message="已取消选择文件" })
                 .ignoresSafeArea()
+            }
+            .sheet(isPresented:$showLogin) {
+                LoginSyncView(courseNumber:$courseNumber, onResult:{ responses in
+                    exports=[]
+                    do { for response in responses {try model.addOnline(url:response.0,body:response.1)}; message="在线报告已合并：\(model.reports.count) 份" } catch {message="报告导入失败：\(error.localizedDescription)"}
+                })
             }
             .onOpenURL { url in if url.isFileURL { if !busy {importErrors=[]}; load([url]) } }
             .alert("导入提示",isPresented:$showError) { Button("确定",role:.cancel){} } message:{ Text(importErrors.joined(separator:"\n")) }
@@ -96,6 +109,7 @@ struct ContentView: View {
                 return (m,errors)
             }.value
             model=result.0
+            if !model.courseNumber.isEmpty {courseNumber=model.courseNumber}
             importErrors.append(contentsOf:result.1)
             busy=false
             if !importErrors.isEmpty {message=importErrors.joined(separator:"\n");showError=true}

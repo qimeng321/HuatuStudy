@@ -5,6 +5,8 @@ struct Extraction {
     var cards: [String: Obj] = [:]
     var reports: [String: Obj] = [:]
     var history: [String: Obj] = [:]
+    var courseNumber = ""
+    var onlineRequests = 0
     var files = 0
     var entries = 0
     var skipped = 0
@@ -12,6 +14,15 @@ struct Extraction {
     var wrongCount: Int { cards.values.reduce(0) { $0 + ($1["wrong"] as? Int ?? 0) } }
     var matchedCount: Int { cards.values.reduce(0) { n,c in n + (c["questions"] as? [String] ?? []).filter { questions[$0] != nil }.count } }
     enum Failure: LocalizedError { case invalid, tooLarge; var errorDescription: String? { switch self {case .invalid: return "不是有效的 HAR 文件";case .tooLarge: return "文件超过 100 MB，请分批导入"} } }
+    static func validCourse(_ s:String)->Bool { !s.isEmpty && s.count<=80 && s.range(of:"^[A-Za-z0-9_-]+$",options:.regularExpression) != nil }
+    // Reuse the same allowlisted response parser for live, read-only responses.
+    mutating func addOnline(url:URL, body:Data) throws {
+        guard let text=String(data:body,encoding:.utf8) else {throw Failure.invalid}
+        let entry:Obj=["request":["url":url.absoluteString],"response":["status":200,"content":["text":text]]]
+        let wrapped=try JSONSerialization.data(withJSONObject:["log":["entries":[entry]]])
+        try add(wrapped)
+        files -= 1; entries -= 1; onlineRequests += 1
+    }
     static func id(_ x: Any?) -> String? { if let s=x as? String, !s.isEmpty {return s}; if let n=x as? NSNumber {return n.stringValue}; return nil }
     static func pick(_ x: Obj, _ keys: [String]) -> Obj { var result=Obj(); for k in keys { if let v=x[k] {result[k]=v} }; return result }
     static let reportKeys=Set("taskInstructionMsg knowledgeInstructionMsg accuracyInstructionMsg unEveryTaskLearnMsg finishTaskCount videoMetaCount taskTotal finishQuestionCount questionTotal timeDistribute subjectDetail durationTotal taskTypeList taskType name duration answerDuration color snjName snjSubjectId subjectKnowledge questionKnowledgeStatisticList ability taskStatus finish total pointNum list knowledgeId accuracy target frequency pass knowledgeName knowledgeAccuracy answerSpeed firstKnowledgeId previous my avg star qnum rnum wnum unum times speed level children pushTime reportId pushTimeStamp type".split(separator:" ").map(String.init))
@@ -23,6 +34,7 @@ struct Extraction {
         for e in es {
             guard let req=e["request"] as? Obj, let url=req["url"] as? String, let u=URL(string:url), u.host?.lowercased()=="ns.huatu.com", let response=e["response"] as? Obj, let status=response["status"] as? Int, (200..<300).contains(status), let content=response["content"] as? Obj, let str=content["text"] as? String else {continue}
             let path=u.path
+            if path=="/c/v1/stage/report/list", let value=URLComponents(url:u,resolvingAgainstBaseURL:false)?.queryItems?.first(where:{$0.name=="goodsNo"})?.value, Self.validCourse(value) {courseNumber=value}
             guard path=="/q/v4/questions" || path.hasPrefix("/p/tutorship/practice/") || path.hasPrefix("/c/v1/tutorship/report/detail/") || path=="/c/v1/stage/report/list" else {continue}
             let bytes=content["encoding"] as? String == "base64" ? Data(base64Encoded:str, options:.ignoreUnknownCharacters) : Data(str.utf8)
             guard let bytes=bytes, let root=(try? JSONSerialization.jsonObject(with:bytes)) as? Obj, let data=root["data"] as? Obj else {skipped += 1; continue}
@@ -69,7 +81,7 @@ struct Extraction {
             };return c
         }
         let used=Set(cards.values.flatMap{$0["questions"] as? [String] ?? []})
-        return ["schemaVersion":1,"source":"华图在线个人已完成练习（本地HAR）","wrongOnly":wrongOnly,"practices":practices,"dailyReports":reports,"reportHistory":history,"unmatchedQuestions":wrongOnly ? [] : questions.keys.sorted().filter{!used.contains($0)}.compactMap{questions[$0]},"summary":["files":files,"entries":entries,"matched":matchedCount,"questionCount":questionCount,"wrongCount":wrongCount,"skippedResponses":skipped]]
+        return ["schemaVersion":1,"source":"华图在线个人学习记录（本地HAR或只读同步）","wrongOnly":wrongOnly,"practices":practices,"dailyReports":reports,"reportHistory":history,"unmatchedQuestions":wrongOnly ? [] : questions.keys.sorted().filter{!used.contains($0)}.compactMap{questions[$0]},"summary":["files":files,"onlineRequests":onlineRequests,"entries":entries,"matched":matchedCount,"questionCount":questionCount,"wrongCount":wrongCount,"skippedResponses":skipped]]
     }
     func markdown(wrongOnly: Bool) -> String {
         let result=export(wrongOnly:wrongOnly);var out="# 华图个性化辅导 · 学习数据\n\n练习 \(cards.count) 套；原始题量 \(questionCount)；错题 \(wrongCount)；题目匹配 \(matchedCount)/\(questionCount)。\n答案编码保留原始值（单选 1/2/3/4 对应 A/B/C/D）；状态 1 正确、2 错误，其余保留原值。\n\n"
