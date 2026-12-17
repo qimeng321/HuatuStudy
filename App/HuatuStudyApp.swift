@@ -14,6 +14,7 @@ struct ContentView: View {
     @State private var importErrors:[String]=[]
     @State private var showError=false
     @State private var showLogin=false
+    @State private var showLogs=false
     @AppStorage("huatuCourseNumber") private var courseNumber=""
     var body: some View {
         NavigationStack {
@@ -25,6 +26,9 @@ struct ContentView: View {
                     if busy {ProgressView("正在处理")}; Text(message).font(.footnote).foregroundStyle(.secondary)
                     Text("支持 .har、.json 及无扩展名文件；先在 Reqable 中保存到「文件」。").font(.caption).foregroundStyle(.secondary)
                 }.padding(.vertical,8) }
+                Section("软件诊断") {
+                    Button {showLogs=true} label:{Label("查看 / 导出软件日志",systemImage:"doc.text.magnifyingglass")}
+                }
                 Section("华图账号 · 实验功能") {
                     Button { showLogin=true } label:{Label("官方网页登录 / 同步测试",systemImage:"person.crop.circle.badge.checkmark")}.disabled(busy)
                     Text("仅通过官方网页正常登录，测试读取本人辅导报告。若官方会话不适用，停止同步并继续使用 HAR。").font(.caption).foregroundStyle(.secondary)
@@ -49,7 +53,7 @@ struct ContentView: View {
                     ForEach(exports,id:\.self) { url in ShareLink(item:url) { Label("分享 \(url.pathExtension.uppercased()) 至 ChatGPT",systemImage:"square.and.arrow.up") } }
                     Text("分享时选择 ChatGPT；如果未出现，先存储到文件，再在项目聊天中上传。图片保留链接，尚未下载。请仅用于自己的学习。") .font(.footnote).foregroundStyle(.secondary)
                 }
-                Section { Button("清空本次数据",role:.destructive){model=Extraction();exports=[];pending=[];importErrors=[];message="已清空内存中的提取结果。"}.disabled(busy) }
+                Section { Button("清空本次数据",role:.destructive){model=Extraction();exports=[];pending=[];importErrors=[];Diagnostics.shared.add(.dataCleared);message="已清空内存中的提取结果。"}.disabled(busy) }
             }.navigationTitle("学情助手").sheet(isPresented:$importing) {
                 DocumentPicker(onPick: { urls in
                     importErrors=[]
@@ -58,6 +62,8 @@ struct ContentView: View {
                 }, onCancel: { importing=false; message="已取消选择文件" })
                 .ignoresSafeArea()
             }
+            .sheet(isPresented:$showLogs) {DiagnosticsView()}
+            .onAppear {Diagnostics.shared.add(.started)}
             .sheet(isPresented:$showLogin) {
                 LoginSyncView(courseNumber:$courseNumber, onResult:{ responses in
                     exports=[]
@@ -71,6 +77,7 @@ struct ContentView: View {
     // Copy bytes while the picker/open-in URL is still valid. Raw HAR never leaves memory.
     func load(_ urls:[URL]) {
         exports=[]
+        Diagnostics.shared.add(.importSelected,["count":urls.count])
         for u in urls {
             let access=u.startAccessingSecurityScopedResource()
             defer { if access { u.stopAccessingSecurityScopedResource() } }
@@ -82,6 +89,7 @@ struct ContentView: View {
                 if bytes.count > 100_000_000 {throw Extraction.Failure.tooLarge}
                 pending.append((u.lastPathComponent,bytes))
             } catch {
+                Diagnostics.shared.add(.importReadFailed,["code":(error as NSError).code])
                 importErrors.append("\(u.lastPathComponent)：读取失败（\(error.localizedDescription)）")
             }
         }
@@ -109,6 +117,7 @@ struct ContentView: View {
                 return (m,errors)
             }.value
             model=result.0
+            Diagnostics.shared.add(.importFinished,["files":model.files,"entries":model.entries,"cards":model.cards.count,"matched":model.matchedCount,"questions":model.questionCount,"wrong":model.wrongCount,"reports":model.reports.count,"skipped":model.skipped,"errors":result.1.count])
             if !model.courseNumber.isEmpty {courseNumber=model.courseNumber}
             importErrors.append(contentsOf:result.1)
             busy=false
@@ -118,7 +127,7 @@ struct ContentView: View {
             if !pending.isEmpty {processPending()}
         }
     }
-    func makeExport(){do {let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true);try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true);let j=dir.appendingPathComponent("华图学习数据.json"),m=dir.appendingPathComponent("华图学习报告.md");try JSONSerialization.data(withJSONObject:model.export(wrongOnly:wrongOnly),options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]).write(to:j,options:.atomic);try model.markdown(wrongOnly:wrongOnly).write(to:m,atomically:true,encoding:.utf8);exports=[j,m];message="导出完成，选择文件分享。"}catch{message=error.localizedDescription}}
+    func makeExport(){do {let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true);try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true);let j=dir.appendingPathComponent("华图学习数据.json"),m=dir.appendingPathComponent("华图学习报告.md");try JSONSerialization.data(withJSONObject:model.export(wrongOnly:wrongOnly),options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]).write(to:j,options:.atomic);try model.markdown(wrongOnly:wrongOnly).write(to:m,atomically:true,encoding:.utf8);exports=[j,m];Diagnostics.shared.add(.exportFinished,["wrongOnly":wrongOnly ? 1:0,"matched":model.matchedCount,"questions":model.questionCount]);message="导出完成，选择文件分享。"}catch{Diagnostics.shared.add(.exportFailed,["code":(error as NSError).code]);message=error.localizedDescription}}
 }
 
 struct DocumentPicker: UIViewControllerRepresentable {

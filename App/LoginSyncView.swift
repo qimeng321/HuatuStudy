@@ -21,6 +21,7 @@ final class NoRedirectDelegate:NSObject,URLSessionTaskDelegate {
         config.websiteDataStore = .default()
         browser=WKWebView(frame:.zero,configuration:config)
         browser.load(URLRequest(url:URL(string:"https://m.v.huatu.com/")!))
+        Diagnostics.shared.add(.loginOpened)
     }
     enum SyncError:LocalizedError {
         case course, noSession, rejected(Int), invalid, denied, tooLarge
@@ -41,6 +42,7 @@ final class NoRedirectDelegate:NSObject,URLSessionTaskDelegate {
             browser.configuration.websiteDataStore.removeData(ofTypes:WKWebsiteDataStore.allWebsiteDataTypes(),modifiedSince:.distantPast){c.resume()}
         }
         browser.load(URLRequest(url:URL(string:"https://m.v.huatu.com/")!))
+        Diagnostics.shared.add(.loginReset)
         status="本工具内的网页会话已清除。";busy=false
     }
     private func cookies() async -> [HTTPCookie] {
@@ -60,7 +62,9 @@ final class NoRedirectDelegate:NSObject,URLSessionTaskDelegate {
             let pathOK=path==c.path || path.hasPrefix(c.path.hasSuffix("/") ? c.path : c.path+"/")
             return domainOK && pathOK && (c.expiresDate.map{$0>Date()} ?? true)
         }
-        guard !allowed.isEmpty else {throw SyncError.noSession}
+        let endpoint=path=="/c/v1/stage/report/list" ? 1:2
+        Diagnostics.shared.add(.requestStarted,["endpoint":endpoint,"matchingCookies":allowed.count])
+        guard !allowed.isEmpty else {Diagnostics.shared.add(.noSession,["endpoint":endpoint]);throw SyncError.noSession}
         let cfg=URLSessionConfiguration.ephemeral
         cfg.httpShouldSetCookies=false;cfg.httpCookieStorage=nil;cfg.timeoutIntervalForRequest=20;cfg.timeoutIntervalForResource=30
         let session=URLSession(configuration:cfg,delegate:NoRedirectDelegate(),delegateQueue:nil)
@@ -68,38 +72,41 @@ final class NoRedirectDelegate:NSObject,URLSessionTaskDelegate {
         var request=URLRequest(url:url);request.httpMethod="GET"
         request.setValue("application/json",forHTTPHeaderField:"Accept")
         for (k,v) in HTTPCookie.requestHeaderFields(with:allowed) {request.setValue(v,forHTTPHeaderField:k)}
+        let started=Date()
         let (bytes,response)=try await session.data(for:request)
         guard let http=response as? HTTPURLResponse else{throw SyncError.invalid}
-        guard http.statusCode==200 else{throw SyncError.rejected(http.statusCode)}
-        guard bytes.count<=10_000_000 else{throw SyncError.tooLarge}
-        guard let root=(try? JSONSerialization.jsonObject(with:bytes)) as? Obj else{throw SyncError.invalid}
-        guard Extraction.id(root["code"])=="1000000" else{throw SyncError.denied}
-        guard let data=root["data"] as? Obj else{throw SyncError.invalid}
+        Diagnostics.shared.add(.response,["endpoint":endpoint,"status":http.statusCode,"ms":Int(Date().timeIntervalSince(started)*1000),"bytes":bytes.count,"isJSON":http.mimeType?.lowercased().contains("json")==true ? 1:0])
+        guard http.statusCode==200 else{if http.statusCode==401 || http.statusCode==403 {Diagnostics.shared.add(.unauthorized,["status":http.statusCode])};throw SyncError.rejected(http.statusCode)}
+        guard bytes.count<=10_000_000 else{Diagnostics.shared.add(.responseTooLarge);throw SyncError.tooLarge}
+        guard let root=(try? JSONSerialization.jsonObject(with:bytes)) as? Obj else{Diagnostics.shared.add(.invalidResponse);throw SyncError.invalid}
+        guard Extraction.id(root["code"])=="1000000" else{Diagnostics.shared.add(.unauthorized);throw SyncError.denied}
+        guard let data=root["data"] as? Obj else{Diagnostics.shared.add(.invalidResponse);throw SyncError.invalid}
         return (url,bytes,data)
     }
     func sync(course:String,receive:([(URL,Data)])->Void) async {
         guard !busy else{return}
-        busy=true;defer{busy=false}
+        busy=true;Diagnostics.shared.add(.syncStarted);defer{busy=false}
         do {
             let number=course.trimmingCharacters(in:.whitespacesAndNewlines)
-            guard Extraction.validCourse(number) else{throw SyncError.course}
+            guard Extraction.validCourse(number) else{Diagnostics.shared.add(.invalidCourse);throw SyncError.course}
             status="正在测试官方网页会话…"
             let list=try await get("/c/v1/stage/report/list",[.init(name:"goodsNo",value:number),.init(name:"size",value:"20"),.init(name:"page",value:"1")])
             guard let rows=list.2["list"] as? [Obj] else{throw SyncError.invalid}
             receive([(list.0,list.1)])
             let ids=Array(rows.compactMap{Extraction.id($0["reportId"])}.filter{!$0.isEmpty && $0.count<=24 && $0.allSatisfy{$0.isASCII && $0.isNumber}}.prefix(3))
-            if ids.isEmpty {status="报告列表读取成功，但未找到可同步的报告。";return}
+            if ids.isEmpty {Diagnostics.shared.add(.syncFinished,["reports":0]);status="报告列表读取成功，但未找到可同步的报告。";return}
             var completed=0
             for id in ids {
                 status="正在读取报告 \(completed+1)/\(ids.count)…"
                 let detail=try await get("/c/v1/tutorship/report/detail/"+id)
                 guard detail.2["subjectDetail"] != nil || detail.2["finishTaskCount"] != nil else {throw SyncError.invalid}
-                receive([(detail.0,detail.1)]);completed += 1
+                receive([(detail.0,detail.1)]);completed += 1;Diagnostics.shared.add(.reportMerged,["count":completed])
                 try await Task.sleep(nanoseconds:350_000_000)
             }
+            Diagnostics.shared.add(.syncFinished,["reports":completed])
             status="只读同步成功：已读取最近 \(completed) 份辅导报告。逐题练习暂使用 HAR 导入。"
         } catch let error as SyncError {status=error.localizedDescription}
-        catch {status="连接失败或请求超时，已停止。可继续使用 HAR 导入。"}
+        catch {Diagnostics.shared.add(.transportFailure,["code":(error as NSError).code]);status="连接失败或请求超时，已停止。可继续使用 HAR 导入。"}
     }
 }
 struct LoginSyncView:View {
@@ -107,6 +114,7 @@ struct LoginSyncView:View {
     @Binding var courseNumber:String
     let onResult:([(URL,Data)])->Void
     @StateObject private var session=LoginSession()
+    @State private var showLogs=false
     var body:some View {
         NavigationStack {
             VStack(spacing:8) {
@@ -119,10 +127,11 @@ struct LoginSyncView:View {
                         Button("退出会话",role:.destructive){Task {await session.reset()}}.buttonStyle(.bordered).disabled(session.busy)
                     }
                     if session.busy {ProgressView()}
+                    Button("查看 / 导出软件日志"){showLogs=true}.font(.footnote)
                     Text(session.status).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
                 }.padding(.horizontal)
                 OfficialLoginBrowser(browser:session.browser)
-            }.navigationTitle("账号连接测试").navigationBarTitleDisplayMode(.inline).toolbar {ToolbarItem(placement:.cancellationAction){Button("关闭"){dismiss()}.disabled(session.busy)}}
+            }.sheet(isPresented:$showLogs){DiagnosticsView()}.navigationTitle("账号连接测试").navigationBarTitleDisplayMode(.inline).toolbar {ToolbarItem(placement:.cancellationAction){Button("关闭"){dismiss()}.disabled(session.busy)}}
         }
     }
 }
