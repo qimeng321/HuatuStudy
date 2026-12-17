@@ -1,0 +1,34 @@
+import Foundation
+
+// Store only the parsed, allowlisted study model. Never persist raw HAR or headers.
+enum StudyStore {
+    static func location() throws -> URL {
+        var dir=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("StudyData",isDirectory:true)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        var values=URLResourceValues();values.isExcludedFromBackup=true;try dir.setResourceValues(values)
+        return dir.appendingPathComponent("study-v1.json")
+    }
+    static func load() throws -> Extraction {
+        let url=try location()
+        guard FileManager.default.fileExists(atPath:url.path) else{return Extraction()}
+        return try decode(Data(contentsOf:url))
+    }
+    static func encode(_ m:Extraction) throws -> Data {
+        try JSONSerialization.data(withJSONObject:["version":1,"questions":m.questions,"cards":m.cards,"reports":m.reports,"history":m.history,"files":m.files,"entries":m.entries,"skipped":m.skipped,"onlineRequests":m.onlineRequests])
+    }
+    static func decode(_ bytes:Data) throws -> Extraction {
+        guard let d=try JSONSerialization.jsonObject(with:bytes) as? Obj, d["version"] as? Int==1,
+              let q=d["questions"] as? [String:Obj],let c=d["cards"] as? [String:Obj],
+              let r=d["reports"] as? [String:Obj],let h=d["history"] as? [String:Obj] else{throw Extraction.Failure.invalid}
+        var m=Extraction();m.questions=q;m.cards=c;m.reports=r;m.history=h
+        m.files=d["files"] as? Int ?? 0;m.entries=d["entries"] as? Int ?? 0;m.skipped=d["skipped"] as? Int ?? 0;m.onlineRequests=d["onlineRequests"] as? Int ?? 0
+        return m
+    }
+    static func save(_ m:Extraction) throws {
+        try encode(m).write(to:location(),options:[.atomic,.completeFileProtectionUnlessOpen])
+    }
+    static func clear() throws {
+        let url=try location()
+        if FileManager.default.fileExists(atPath:url.path){try FileManager.default.removeItem(at:url)}
+    }
+}

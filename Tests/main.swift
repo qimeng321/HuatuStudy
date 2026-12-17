@@ -4,3 +4,9 @@ func entry(_ path:String,_ data:Obj) throws -> Obj {let b=try JSONSerialization.
 let es=try [entry("/q/v4/questions",["singleQuestions":[["id":1,"stem":"示例题","choices":["甲","乙"],"answer":2,"analysis":"示例解析"]]]),entry("/p/tutorship/practice/9",["idStr":"9","userId":"SECRET_TEST","paper":["questions":[1]],"rcount":0,"wcount":1,"answers":["1"],"corrects":[2],"times":[3],"standardAnswers":[["questionId":1,"answerList":["2"]]]])]
 let b=try JSONSerialization.data(withJSONObject:["log":["entries":es]]);try m.add(b);try m.add(b);precondition(m.cards.count==1 && m.matchedCount==1 && m.wrongCount==1)
 let data=try JSONSerialization.data(withJSONObject:m.export(wrongOnly:true));let output=String(data:data,encoding:.utf8)!;precondition(!output.contains("SECRET_TEST"));let ps=m.export(wrongOnly:true)["practices"] as! [Obj];precondition(ps.reduce(0){$0+($1["items"] as! [Obj]).count}==m.wrongCount);print("PASS")
+
+let saved=try StudyStore.encode(m)
+let restored=try StudyStore.decode(saved)
+precondition(restored.cards.count==1 && restored.matchedCount==1 && restored.wrongCount==1)
+precondition(!String(data:saved,encoding:.utf8)!.contains("SECRET_TEST"))
+print("PASS local store round trip")
