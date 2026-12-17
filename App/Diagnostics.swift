@@ -13,7 +13,7 @@ final class Diagnostics: ObservableObject {
         let metrics:[String:Int]
     }
     enum Event:String {
-        case courseSaved, sessionChecked, storageLoaded, storageSaved, storageFailure, started, loginOpened, loginReset, syncStarted, invalidCourse, requestStarted, noSession, response, unauthorized, invalidResponse, responseTooLarge, transportFailure, reportMerged, syncFinished, importSelected, importReadFailed, importFinished, exportFinished, exportFailed, dataCleared
+        case importBatch, courseSaved, sessionChecked, storageLoaded, storageSaved, storageFailure, started, loginOpened, loginReset, syncStarted, invalidCourse, requestStarted, noSession, response, unauthorized, invalidResponse, responseTooLarge, transportFailure, reportMerged, syncFinished, importSelected, importReadFailed, importFinished, exportFinished, exportFailed, dataCleared
     }
     @Published private(set) var entries:[Entry]=[]
     private let file:URL

@@ -14,14 +14,14 @@ enum StudyStore {
         return try decode(Data(contentsOf:url))
     }
     static func encode(_ m:Extraction) throws -> Data {
-        try JSONSerialization.data(withJSONObject:["version":1,"questions":m.questions,"cards":m.cards,"reports":m.reports,"history":m.history,"files":m.files,"entries":m.entries,"skipped":m.skipped,"onlineRequests":m.onlineRequests])
+        try JSONSerialization.data(withJSONObject:["version":1,"questions":m.questions,"cards":m.cards,"reports":m.reports,"history":m.history,"files":m.files,"entries":m.entries,"skipped":m.skipped,"fingerprints":m.fingerprints.sorted(),"relevant":m.relevant,"missingBodies":m.missingBodies,"rejectedResponses":m.rejectedResponses])
     }
     static func decode(_ bytes:Data) throws -> Extraction {
         guard let d=try JSONSerialization.jsonObject(with:bytes) as? Obj, d["version"] as? Int==1,
               let q=d["questions"] as? [String:Obj],let c=d["cards"] as? [String:Obj],
               let r=d["reports"] as? [String:Obj],let h=d["history"] as? [String:Obj] else{throw Extraction.Failure.invalid}
         var m=Extraction();m.questions=q;m.cards=c;m.reports=r;m.history=h
-        m.files=d["files"] as? Int ?? 0;m.entries=d["entries"] as? Int ?? 0;m.skipped=d["skipped"] as? Int ?? 0;m.onlineRequests=d["onlineRequests"] as? Int ?? 0
+        m.files=d["files"] as? Int ?? 0;m.entries=d["entries"] as? Int ?? 0;m.skipped=d["skipped"] as? Int ?? 0;m.fingerprints=Set(d["fingerprints"] as? [String] ?? []);m.relevant=d["relevant"] as? Int ?? 0;m.missingBodies=d["missingBodies"] as? Int ?? 0;m.rejectedResponses=d["rejectedResponses"] as? Int ?? 0
         return m
     }
     static func save(_ m:Extraction) throws {
