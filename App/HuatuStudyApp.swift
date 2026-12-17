@@ -6,6 +6,12 @@ let accent=Color(red:0.39,green:0.27,blue:0.91)
 let tintBackground=Color(uiColor:.systemGroupedBackground)
 @main struct HuatuStudyApp:App {var body:some Scene{WindowGroup{ContentView().tint(accent)}}}
 
+final class ImportCancellation:@unchecked Sendable{
+    private let lock=NSLock()
+    private var value=false
+    func cancel(){lock.lock();value=true;lock.unlock()}
+    func isCancelled()->Bool{lock.lock();defer{lock.unlock()};return value}
+}
 @MainActor final class StudyVM:ObservableObject {
     @Published var model=Extraction()
     @Published var busy=false
@@ -22,6 +28,9 @@ let tintBackground=Color(uiColor:.systemGroupedBackground)
     @Published var pendingAISummary=""
     private var loaded=false
     private var cancelled=false
+    private var token=ImportCancellation()
+    @Published var exportSnapshot:[String:Int]=[:]
+    @Published var exportReportSnapshot:[String:Int]=[:]
     func restore(){
         guard !loaded else{return};loaded=true;Diagnostics.shared.add(.started)
         do{model=try StudyStore.load();undo=try StudyStore.loadUndo();Diagnostics.shared.add(.storageLoaded,["cards":model.cards.count,"reports":model.reports.count])}
@@ -33,10 +42,10 @@ let tintBackground=Color(uiColor:.systemGroupedBackground)
         do{try StudyStore.save(next,undo:undoSnapshot);model=next;Diagnostics.shared.add(.storageSaved,["cards":model.cards.count,"reports":model.reports.count]);return true}
         catch{self.error="保存失败，原记录保留。";Diagnostics.shared.add(.storageFailure,["code":(error as NSError).code]);return false}
     }
-    func cancel(){cancelled=true;message="取消后不保存本批次"}
+    func cancel(){cancelled=true;token.cancel();message="取消后不保存本批次"}
     func load(_ urls:[URL]){
         restore();guard !busy && pendingImport==nil && pendingAI==nil else{error="已有导入任务，请完成后再导入。";return}
-        busy=true;cancelled=false;progress=0;shareFiles=[];error=""
+        busy=true;cancelled=false;token=ImportCancellation();let cancellation=token;progress=0;shareFiles=[];error=""
         Diagnostics.shared.add(.importSelected,["count":urls.count])
         Task {
             var staged=model;let prior=model;var dup=0;var failures=[String]()
@@ -53,15 +62,15 @@ let tintBackground=Color(uiColor:.systemGroupedBackground)
                             var m=snapshot,changed=false
                             let parts=try ArchiveFiles.entries(u){name in let ext=(name as NSString).pathExtension.lowercased();return ext=="har" || ext=="json" || ext.isEmpty}
                             guard !parts.isEmpty else{throw Extraction.Failure.invalid}
-                            for (_,bytes) in parts{
+                            for (_,bytes) in parts{if cancellation.isCancelled(){throw CancellationError()}
                                 let temp=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
                                 try bytes.write(to:temp,options:[.atomic,.completeFileProtectionUnlessOpen])
                                 defer{try? FileManager.default.removeItem(at:temp)}
-                                let result=try HARStream.add(temp,to:m);m=result.0;changed=changed || result.1
+                                let result=try HARStream.add(temp,to:m,cancel:{cancellation.isCancelled()});m=result.0;changed=changed || result.1
                             }
                             return (m,changed)
                         }
-                        return try HARStream.add(u,to:snapshot)
+                        return try HARStream.add(u,to:snapshot,cancel:{cancellation.isCancelled()})
                     }.value
                     staged=result.0;if !result.1{dup+=1}
                 }catch{failures.append("第\(i+1)份：\(error.localizedDescription)")}
@@ -72,8 +81,8 @@ let tintBackground=Color(uiColor:.systemGroupedBackground)
                 pendingSummary="新增 \(staged.files-prior.files) 份文件 · 重复 \(dup) 份 · 失败 \(failures.count) 份\n新增试卷 \(staged.cards.count-prior.cards.count) 套 · 题目 \(staged.questions.count-prior.questions.count) 道 · 报告 \(staged.reports.count-prior.reports.count) 份"
                 pendingImport=staged;message="导入预览已生成，确认后保存"
             }
-            if !failures.isEmpty{error=failures.joined(separator:"\n")}
-            Diagnostics.shared.add(.importBatch,["added":model.files-prior.files,"duplicates":dup,"errors":failures.count])
+            if !failures.isEmpty{pendingSummary+="\n"+failures.joined(separator:"\n")}
+            Diagnostics.shared.add(.importBatch,["added":staged.files-prior.files,"duplicates":dup,"errors":failures.count])
             busy=false
         }
     }
@@ -96,6 +105,7 @@ let tintBackground=Color(uiColor:.systemGroupedBackground)
     func recover(_ id:String){var next=model;if let c=next.trash.removeValue(forKey:id){next.cards[id]=c};if commit(next){undo=nil}}
     func clear(){if commit(Extraction()){undo=nil;shareFiles=[];message="已清空学习记录"}}
     func readSpecial(_ url:URL,backup:Bool){
+        guard !busy && pendingImport==nil && pendingAI==nil else{error="请先完成导入";return}
         let access=url.startAccessingSecurityScopedResource();defer{if access{url.stopAccessingSecurityScopedResource()}}
         do{
             let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
@@ -108,6 +118,7 @@ let tintBackground=Color(uiColor:.systemGroupedBackground)
     func directory() throws->URL {let d=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true);try FileManager.default.createDirectory(at:d,withIntermediateDirectories:true);return d}
     func backup(){do{let u=try directory().appendingPathComponent("HuatuStudy-backup.json");try StudyStore.encode(model).write(to:u,options:[.atomic,.completeFileProtectionUnlessOpen]);shareFiles=[u]}catch{self.error="备份生成失败"}}
     func makeExport(ids:Set<String>,range:String,from:Date,to:Date,wrong:Bool,mode:String,filter:String="全部",topic:String="",subject:String="全部"){
+        shareFiles=[];preview="";exportSnapshot=[:];exportReportSnapshot=[:]
         do{
             let d=try directory();let m=model.scoped(ids,range:range,from:from,to:to).specialized(ids,filter:filter,topicFilter:topic,subjectFilter:subject)
             var output=m.export(wrongOnly:wrong,cardIDs:ids)
@@ -118,9 +129,9 @@ let tintBackground=Color(uiColor:.systemGroupedBackground)
             output["capturedImages"]=m.resolvedImages(keys)
             output["imageEncoding"]="base64；键为原始图片URL的SHA256（HTML &amp; 已还原）"
             let json=d.appendingPathComponent("学情数据.json")
-            try JSONSerialization.data(withJSONObject:output,options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]).write(to:json,options:.atomic)
+            try JSONSerialization.data(withJSONObject:Extraction.redactExport(output),options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]).write(to:json,options:.atomic)
             let md=d.appendingPathComponent("学习报告.md")
-            let body="# 分析任务：\(mode)\n\n请按原始题号分析，不补造缺失题目。保留官方解析与个人作答差异。若需要回传，使用 schema=huatustudy.analysis.v1，items 为 questionId、provider、analysis、reason。\n\n"+m.markdown(wrongOnly:wrong,cardIDs:ids)
+            let body="# 分析任务：\(mode)\n\n请按原始题号分析，不补造缺失题目。保留官方解析与个人作答差异。若需要回传，使用 schema=huatustudy.analysis.v1，items 为 questionId、provider、analysis、reason。\n\n"+m.markdownSafe(m.markdown(wrongOnly:wrong,cardIDs:ids))
             try body.write(to:md,atomically:true,encoding:.utf8)
             let csv=d.appendingPathComponent("练习统计.csv")
             func quote(_ s:String)->String{let safe=(s.first.map{"=+-@\t\r".contains($0)} ?? false) ? "'"+s:s;return "\""+safe.replacingOccurrences(of:"\"",with:"\"\"")+"\""}
@@ -132,15 +143,23 @@ let tintBackground=Color(uiColor:.systemGroupedBackground)
             let xlsx=d.appendingPathComponent("练习统计.xlsx")
             try Workbook.write([["日期","练习","学科","题量","正确","错误","作答秒数"]]+values,to:xlsx)
             let zip=d.appendingPathComponent("AI学情分析包.zip")
-            var contents=[("manifest.json",try JSONSerialization.data(withJSONObject:["schema":"huatustudy.bundle.v1","scope":range,"analysisTask":mode,"quality":m.quality(ids)])),("practices.json",try JSONSerialization.data(withJSONObject:output["practices"] ?? [])),("reports.json",try JSONSerialization.data(withJSONObject:m.reports)),("analysis.md",Data(body.utf8))]
+            var contents=[("manifest.json",try JSONSerialization.data(withJSONObject:["schema":"huatustudy.bundle.v1","scope":range,"analysisTask":mode,"quality":m.quality(ids)])),("practices.json",try JSONSerialization.data(withJSONObject:Extraction.redactExport(output["practices"] ?? []))),("reports.json",try JSONSerialization.data(withJSONObject:Extraction.redactExport(m.reports))),("analysis.md",Data(body.utf8))]
             for (key,raw) in m.resolvedImages(keys){if let bytes=Data(base64Encoded:raw){let ext=bytes.starts(with:[137,80]) ? "png":bytes.starts(with:[255,216]) ? "jpg":bytes.starts(with:[71,73]) ? "gif":"webp";contents.append(("images/"+key+"."+ext,bytes))}}
             try ArchiveFiles.write(contents,to:zip)
             shareFiles=[json,md,pdf,csv,xlsx,zip];preview=body
+            if !wrong && filter=="全部" && topic.isEmpty && subject=="全部"{exportSnapshot=Dictionary(uniqueKeysWithValues:m.cards.keys.map{($0,model.revisions[$0] ?? 0)});exportReportSnapshot=Dictionary(uniqueKeysWithValues:m.reports.keys.map{($0,model.reportRevisions[$0] ?? 0)})}
             message="已生成6种文件。分享成功后可手动标记已导出。"
             Diagnostics.shared.add(.exportFinished,["cards":ids.count,"wrongOnly":wrong ? 1:0])
         }catch{self.error="导出失败：\(error.localizedDescription)";Diagnostics.shared.add(.exportFailed)}
     }
-    func mark(_ ids:Set<String>,mode:String){var next=model;next.markExported(ids,format:mode);if commit(next){undo=nil;message="已标记导出"}}
+    func mark(_ ids:Set<String>,mode:String){
+        guard !exportSnapshot.isEmpty || !exportReportSnapshot.isEmpty else{return}
+        var next=model
+        for (id,rev) in exportSnapshot where (next.revisions[id] ?? 0)==rev{next.exportedRevisions[id]=rev}
+        for (id,rev) in exportReportSnapshot where (next.reportRevisions[id] ?? 0)==rev{next.exportedReportRevisions[id]=rev}
+        next.exportsHistory.append(["date":ISO8601DateFormatter().string(from:Date()),"format":mode,"cards":exportSnapshot.count,"reports":exportReportSnapshot.count])
+        if commit(next){undo=nil;exportSnapshot=[:];exportReportSnapshot=[:];message="已标记完整导出；生成后有变化的记录仍待导出"}
+    }
 }
 struct ContentView:View {
     @StateObject var vm=StudyVM()
@@ -171,7 +190,7 @@ struct ContentView:View {
                         Text(vm.message).font(.caption).foregroundStyle(.secondary)
                         NavigationLink{TrashView(vm:vm)}label:{Label("回收站",systemImage:"trash")}
                         NavigationLink{HistoryView(vm:vm)}label:{Label("导入与导出历史",systemImage:"clock.arrow.circlepath")}
-                        LabeledContent("已捕获图片",value:"\(vm.model.images.count) 张")
+                        LabeledContent("已捕获图片",value:"\(vm.model.imageCount) 张")
                         LabeledContent("图片编码大小",value:ByteCountFormatter.string(fromByteCount:Int64(vm.model.images.values.reduce(0){$0+$1.utf8.count}),countStyle:.file))
                     }
                     Section("帮助与诊断"){

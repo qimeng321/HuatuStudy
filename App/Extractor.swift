@@ -7,6 +7,8 @@ struct Extraction {
     var reports: [String: Obj] = [:]
     var history: [String: Obj] = [:]
     var fingerprints:Set<String> = []
+    var reportRevisions:[String:Int]=[:]
+    var exportedReportRevisions:[String:Int]=[:]
     var images:[String:String]=[:]
     var annotations:[String:Obj]=[:]
     var imports:[Obj]=[]
@@ -58,7 +60,7 @@ struct Extraction {
         for e in es {
             guard let req=e["request"] as? Obj,let url=req["url"] as? String,let u=URL(string:url),u.scheme=="https" else{continue}
             let path=u.path
-            if let response=e["response"] as? Obj,let status=response["status"] as? Int,(200..<300).contains(status),let content=response["content"] as? Obj,let mime=content["mimeType"] as? String,Self.allowedImage(mime),content["encoding"] as? String=="base64",let raw=content["text"] as? String,raw.count<12_000_000,let decoded=Data(base64Encoded:raw),Self.validImage(decoded),images.values.reduce(0,{$0+$1.utf8.count})+raw.utf8.count<80_000_000 {let k=Self.imageKey(url);let same=images.first{!$0.value.hasPrefix("@") && $0.value==raw}?.key;images[k]=(same != nil && same != k) ? "@"+same!:raw;continue}
+            if Self.imageHost(u.host),let response=e["response"] as? Obj,let status=response["status"] as? Int,(200..<300).contains(status),let content=response["content"] as? Obj,let mime=content["mimeType"] as? String,Self.allowedImage(mime),content["encoding"] as? String=="base64",let raw=content["text"] as? String,raw.count<12_000_000,let decoded=Data(base64Encoded:raw),Self.validImage(decoded),images.values.reduce(0,{$0+$1.utf8.count})+raw.utf8.count<80_000_000 {storeImage(key:Self.imageKey(url),raw:raw,bytes:decoded);continue}
             guard u.host?.lowercased()=="ns.huatu.com" else{continue}
             guard path=="/q/v4/questions" || path.hasPrefix("/p/tutorship/practice/") || path.hasPrefix("/c/v1/tutorship/report/detail/") || path=="/c/v1/stage/report/list" else{unknownResponses += 1;continue}
             relevant += 1
@@ -94,7 +96,7 @@ struct Extraction {
                 if trash[id] != nil {trash[id]=merged} else {cards[id]=merged}
                 if !Self.equal(old,merged){revisions[id]=sequence}
             } else if path.hasPrefix("/c/v1/tutorship/report/detail/") {
-                if let id=path.split(separator:"/").last.map(String.init) {let old=reports[id] ?? [:];let merged=old.merging(Self.clean(data) as? Obj ?? [:]){old,new in Self.present(new) ? new:old};track("report:"+id,old:old,new:merged);reports[id]=merged}
+                if let id=path.split(separator:"/").last.map(String.init) {let old=reports[id] ?? [:];let merged=old.merging(Self.clean(data) as? Obj ?? [:]){old,new in Self.present(new) ? new:old};track("report:"+id,old:old,new:merged);if !Self.equal(old,merged){reportRevisions[id]=sequence};reports[id]=merged}
             } else {
                 for r in data["list"] as? [Obj] ?? [] {if let id=Self.id(r["reportId"]) {let old=history[id] ?? [:];let merged=old.merging(Self.clean(r) as? Obj ?? [:]){old,new in Self.present(new) ? new:old};track("history:"+id,old:old,new:merged);history[id]=merged}}
             }

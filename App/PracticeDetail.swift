@@ -167,11 +167,11 @@ struct QuestionView:View{
         }.padding()}.background(tintBackground).navigationTitle("题目详情").navigationBarTitleDisplayMode(.inline).onAppear{note=a["note"] as? String ?? "";reason=a["reason"] as? String ?? "未分类";guessed=a["guessed"] as? Bool ?? false;starred=a["starred"] as? Bool ?? false;mastered=a["mastered"] as? Bool ?? false}
     }
     @ViewBuilder func rich(_ value:Any)->some View{
-        Text(Extraction.plain(Extraction.value(value))).font(.body).textSelection(.enabled)
-        ForEach(Array(Set(Extraction.imageURLs(value))).sorted(),id:\.self){url in
-            if let raw=vm.model.imageBase64(Extraction.imageKey(url)),let data=Data(base64Encoded:raw),let ui=UIImage(data:data){Image(uiImage:ui).resizable().scaledToFit().frame(maxWidth:.infinity)}
-            else{Label("图片未捕获",systemImage:"photo.badge.exclamationmark").font(.caption).foregroundStyle(.orange)}
-        }
+        let content=Extraction.value(value)
+        if content.contains("<") || content.contains("$") || content.contains("\\(") || content.contains("\\["){
+            let keys=Set(Extraction.imageURLs(value).map{Extraction.imageKey($0)})
+            RichContent(text:content,images:vm.model.resolvedImages(keys))
+        }else{Text(content).font(.body).textSelection(.enabled)}
     }
 }
 struct WrongLibrary:View{
@@ -254,7 +254,7 @@ struct AIView:View{
                 Button("生成 JSON / MD / PDF / XLSX / CSV / ZIP"){generated=ids;generatedMode=mode;vm.makeExport(ids:ids,range:cardID.isEmpty ? scope:"指定练习",from:from,to:to,wrong:wrong,mode:mode,filter:specialFilter,topic:topicFilter,subject:subjectFilter)}.disabled(vm.busy || !vm.model.hasData)
                 ForEach(vm.shareFiles.filter{!$0.lastPathComponent.contains("backup")},id:\.self){url in ShareLink(item:url){Label("分享 "+url.pathExtension.uppercased(),systemImage:"square.and.arrow.up")}}
                 if !vm.preview.isEmpty{NavigationLink("导出预览"){ScrollView{Text(vm.preview).padding().textSelection(.enabled)}}}
-                if specialFilter=="全部" && topicFilter.isEmpty && subjectFilter=="全部" && !generated.isEmpty && !vm.shareFiles.isEmpty{Button("确认已发送，标记增量记录"){vm.mark(generated,mode:generatedMode);generated=[]}}
+                if (!vm.exportSnapshot.isEmpty || !vm.exportReportSnapshot.isEmpty) && !vm.shareFiles.isEmpty{Button("确认已发送完整数据，标记增量记录"){vm.mark(generated,mode:generatedMode);generated=[]}}
             }
             Section("导入 AI 分析结果"){
                 Button(action:importAI){Label("选择分析 JSON",systemImage:"square.and.arrow.down")}

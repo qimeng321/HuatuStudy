@@ -1,0 +1,1 @@
+MathJax 3.2.2, Apache-2.0, unmodified tex-svg.js, from https://github.com/mathjax/MathJax/tree/3.2.2; for offline rendering.

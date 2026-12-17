@@ -11,7 +11,10 @@ targets:
   HuatuStudy:
     type: application
     platform: iOS
-    sources: [App]
+    sources:
+      - path: App
+      - path: Resources
+        buildPhase: resources
     info:
       path: AppInfo.plist
       properties:

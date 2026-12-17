@@ -128,14 +128,22 @@ extension Extraction {
                 default:return days.contains(Self.day(d))
                 }
             }
-            copy.reports=reports.filter{key,r in guard let d=Self.date(r["pushTimeStamp"] ?? r["pushTime"] ?? history[key]?["pushTimeStamp"] ?? history[key]?["pushTime"]) else{return false};return matches(d)}
-            copy.history=history.filter{_,r in guard let d=Self.date(r["pushTimeStamp"] ?? r["pushTime"]) else{return false};return matches(d)}
+            copy.reports=reports.filter{key,r in if range=="新增及更新"{return (exportedReportRevisions[key] ?? -1)<(reportRevisions[key] ?? 0)};guard let d=Self.date(r["pushTimeStamp"] ?? r["pushTime"] ?? history[key]?["pushTimeStamp"] ?? history[key]?["pushTime"]) else{return false};return matches(d)}
+            copy.history=history.filter{key,r in if range=="新增及更新"{return copy.reports[key] != nil};guard let d=Self.date(r["pushTimeStamp"] ?? r["pushTime"]) else{return false};return matches(d)}
         }
         return copy
     }
 }
 
 extension Extraction {
+    static func imageHost(_ host:String?)->Bool{guard let h=host?.lowercased() else{return false};return h=="huatu.com" || h.hasSuffix(".huatu.com") || h=="pandora-pro.oss-cn-beijing.aliyuncs.com" || h=="1320314099.vod-qcloud.com"}
+    mutating func storeImage(key:String,raw:String,bytes:Data){
+        let blob="blob:"+SHA256.hash(data:bytes).map{String(format:"%02x",$0)}.joined()
+        if imageBase64(key)==raw{return}
+        images[blob]=raw;images[key]="@"+blob
+        for (id,c) in cards where (c["questions"] as? [String] ?? []).contains(where:{q in Self.imageURLs(questions[q] ?? [:]).contains(where:{Self.imageKey($0)==key})}){revisions[id]=sequence}
+    }
+    var imageCount:Int{images.keys.filter{!$0.hasPrefix("blob:")}.count}
     func imageBase64(_ key:String)->String? {
         guard let raw=images[key] else{return nil}
         if raw.hasPrefix("@"){let target=String(raw.dropFirst());guard let v=images[target],!v.hasPrefix("@") else{return nil};return v}
@@ -144,9 +152,9 @@ extension Extraction {
     func resolvedImages(_ keys:Set<String>)->[String:String]{var out=[String:String]();for k in keys{out[k]=imageBase64(k)};return out}
     mutating func pruneImages()->Int{
         let used=Set(questions.values.flatMap{Self.imageURLs($0).map{Self.imageKey($0)}})
-        let old=images.count
-        images=resolvedImages(used)
-        return old-images.count
+        let old=imageCount;let kept=resolvedImages(used);images=[:]
+        for (key,raw) in kept{if let bytes=Data(base64Encoded:raw),Self.validImage(bytes){storeImage(key:key,raw:raw,bytes:bytes)}}
+        return max(0,old-imageCount)
     }
     static func answerCode(_ v:Any?)->String?{
         guard let v=v else{return nil}
@@ -208,5 +216,29 @@ extension Extraction {
             next.cards[id]=c
         }
         return next
+    }
+}
+
+extension Extraction {
+    static func redactExport(_ value:Any)->Any{
+        if let s=value as? String{
+            var out=s
+            for u in imageURLs(s){let replacement="capture-image://"+imageKey(u);out=out.replacingOccurrences(of:u,with:replacement).replacingOccurrences(of:u.replacingOccurrences(of:"&",with:"&amp;"),with:replacement)}
+            let regex=try! NSRegularExpression(pattern:"https?://[^\\s<>\"']+",options:.caseInsensitive)
+            for m in regex.matches(in:out,range:NSRange(out.startIndex...,in:out)).reversed(){
+                guard let range=Range(m.range,in:out),var parts=URLComponents(string:String(out[range])),parts.query != nil || parts.fragment != nil || parts.user != nil else{continue}
+                parts.query=nil;parts.fragment=nil;parts.user=nil;parts.password=nil
+                if let safe=parts.string{out.replaceSubrange(range,with:safe)}
+            }
+            return out
+        }
+        if let array=value as? [Any]{return array.map{redactExport($0)}}
+        if let dict=value as? Obj{return dict.mapValues{redactExport($0)}}
+        return value
+    }
+    func markdownSafe(_ text:String)->String{
+        var out=text
+        for q in questions.values{for url in Self.imageURLs(q){out=out.replacingOccurrences(of:url,with:"capture-image://"+Self.imageKey(url)).replacingOccurrences(of:url.replacingOccurrences(of:"&",with:"&amp;"),with:"capture-image://"+Self.imageKey(url))}}
+        return Self.redactExport(out) as? String ?? out
     }
 }

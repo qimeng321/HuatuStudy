@@ -53,5 +53,12 @@ precondition(unpacked.count==1 && unpacked[0].1==b)
 let excel=temp.appendingPathExtension("xlsx")
 try Workbook.write([["日期","练习","学科","题量"],["2026-12-17","测试","判断","1"]],to:excel)
 defer{try? FileManager.default.removeItem(at:excel)}
-precondition(try ArchiveFiles.entries(excel){$0=="xl/worksheets/sheet1.xml"}.count==1)
+let excelEntries=try ArchiveFiles.entries(excel){$0=="xl/worksheets/sheet1.xml"}
+precondition(excelEntries.count==1)
 print("PASS delta backup, streaming HAR, ZIP round trip, XLSX")
+
+let secretHTML="<p><img src=\"https://pandora-pro.oss-cn-beijing.aliyuncs.com/test.png?token=SECRET_TEST\"></p>"
+let redacted=Extraction.redactExport(secretHTML) as! String
+precondition(!redacted.contains("SECRET_TEST") && redacted.contains("capture-image://"))
+precondition(Extraction.imageHost("pandora-pro.oss-cn-beijing.aliyuncs.com") && !Extraction.imageHost("example.org"))
+print("PASS export URL redaction")
