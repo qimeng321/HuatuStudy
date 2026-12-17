@@ -54,6 +54,9 @@ struct DiagnosticsView:View {
     @Environment(\.dismiss) private var dismiss
     @State private var exportURL:URL?
     @State private var failed=false
+    @State private var search=""
+    @State private var level="全部"
+    private func severity(_ e:Diagnostics.Entry)->String{if ["storageFailure","importReadFailed","exportFailed","unauthorized","transportFailure"].contains(e.event){return "错误"};if (e.metrics["errors"] ?? 0)>0 || (e.metrics["missingBodies"] ?? 0)>0 || ["invalidResponse","noSession"].contains(e.event){return "警告"};return "信息"}
     var body:some View {
         NavigationStack {
             List {
@@ -65,16 +68,17 @@ struct DiagnosticsView:View {
                     Button("复制日志"){UIPasteboard.general.string=log.text()}
                     Button("清空日志",role:.destructive){log.clear();exportURL=nil}
                 }
+                Section {Picker("级别",selection:$level){ForEach(["全部","信息","警告","错误"],id:\.self){Text($0)}}}
                 Section("最近事件 · \(log.entries.count)") {
-                    ForEach(log.entries.reversed()){entry in
+                    ForEach(log.entries.reversed().filter{(level=="全部" || severity($0)==level) && (search.isEmpty || $0.event.localizedCaseInsensitiveContains(search))}){entry in
                         VStack(alignment:.leading,spacing:4){
-                            Text(entry.event).font(.system(.subheadline,design:.monospaced))
+                            Text("["+severity(entry)+"] "+entry.event).font(.system(.subheadline,design:.monospaced))
                             Text(entry.time.formatted(date:.abbreviated,time:.standard)).font(.caption).foregroundStyle(.secondary)
                             Text(entry.metrics.keys.sorted().map{"\($0)=\(entry.metrics[$0] ?? 0)"}.joined(separator:" ")).font(.caption.monospaced()).textSelection(.enabled)
                         }
                     }
                 }
-            }.navigationTitle("软件日志").toolbar{ToolbarItem(placement:.cancellationAction){Button("关闭"){dismiss()}}}
+            }.searchable(text:$search,prompt:"搜索事件").navigationTitle("软件日志").toolbar{ToolbarItem(placement:.cancellationAction){Button("关闭"){dismiss()}}}
             .alert("无法生成日志文件",isPresented:$failed){Button("确定",role:.cancel){}}
         }
     }

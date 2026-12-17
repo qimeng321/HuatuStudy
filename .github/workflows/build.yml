@@ -15,14 +15,14 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
       - name: Test local parser with synthetic fixture
-        run: swiftc App/Extractor.swift App/StudyFeatures.swift App/StudyStore.swift App/StudySQLite.swift App/HARStream.swift App/ArchiveFiles.swift Tests/main.swift -lsqlite3 -lz -o /tmp/huatu-test && /tmp/huatu-test
+        run: swiftc App/Extractor.swift App/StudyFeatures.swift App/StudyStore.swift App/StudySQLite.swift App/HARStream.swift App/ArchiveFiles.swift App/BackupDelta.swift Tests/main.swift -lsqlite3 -lz -o /tmp/huatu-test && /tmp/huatu-test
       - name: Build device app
         run: xcodebuild -project HuatuStudy.xcodeproj -scheme HuatuStudy -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
       - name: Verify app version
         run: |
           p=build/Build/Products/Release-iphoneos/HuatuStudy.app/Info.plist
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$p")" = "1.0.0"
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$p")" = "7"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$p")" = "8"
       - name: Package unsigned IPA
         run: |
           mkdir -p Payload

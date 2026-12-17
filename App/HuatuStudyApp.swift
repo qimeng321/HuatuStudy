@@ -16,6 +16,10 @@ let tintBackground=Color(uiColor:.systemGroupedBackground)
     @Published var shareFiles:[URL]=[]
     @Published var preview=""
     @Published var undo:Extraction?
+    @Published var pendingImport:Extraction?
+    @Published var pendingAI:Extraction?
+    @Published var pendingSummary=""
+    @Published var pendingAISummary=""
     private var loaded=false
     private var cancelled=false
     func restore(){
@@ -24,13 +28,14 @@ let tintBackground=Color(uiColor:.systemGroupedBackground)
         catch{storageFailed=true;self.error="本地记录读取失败，已保护原文件。请通过备份恢复。"}
     }
     func commit(_ next:Extraction,undoSnapshot:Extraction?=nil)->Bool {
+        guard !busy && pendingImport==nil && pendingAI==nil else{error="请先完成当前导入预览。";return false}
         guard !storageFailed else{error="本地存储异常，请先恢复备份。";return false}
         do{try StudyStore.save(next,undo:undoSnapshot);model=next;Diagnostics.shared.add(.storageSaved,["cards":model.cards.count,"reports":model.reports.count]);return true}
         catch{self.error="保存失败，原记录保留。";Diagnostics.shared.add(.storageFailure,["code":(error as NSError).code]);return false}
     }
     func cancel(){cancelled=true;message="取消后不保存本批次"}
     func load(_ urls:[URL]){
-        restore();guard !busy else{error="已有导入任务，请完成后再导入。";return}
+        restore();guard !busy && pendingImport==nil && pendingAI==nil else{error="已有导入任务，请完成后再导入。";return}
         busy=true;cancelled=false;progress=0;shareFiles=[];error=""
         Diagnostics.shared.add(.importSelected,["count":urls.count])
         Task {
@@ -63,11 +68,27 @@ let tintBackground=Color(uiColor:.systemGroupedBackground)
                 progress=Double(i+1)/Double(max(1,urls.count))
             }
             if cancelled{message="已取消，本批未保存"}
-            else if commit(staged,undoSnapshot:prior){undo=prior;message="新增 \(staged.files-prior.files) 份 · 重复 \(dup) 份 · 失败 \(failures.count) 份";if staged.relevant==prior.relevant && dup==0{message+="；未发现新增支持的业务响应"}}
+            else{
+                pendingSummary="新增 \(staged.files-prior.files) 份文件 · 重复 \(dup) 份 · 失败 \(failures.count) 份\n新增试卷 \(staged.cards.count-prior.cards.count) 套 · 题目 \(staged.questions.count-prior.questions.count) 道 · 报告 \(staged.reports.count-prior.reports.count) 份"
+                pendingImport=staged;message="导入预览已生成，确认后保存"
+            }
             if !failures.isEmpty{error=failures.joined(separator:"\n")}
             Diagnostics.shared.add(.importBatch,["added":model.files-prior.files,"duplicates":dup,"errors":failures.count])
             busy=false
         }
+    }
+    func confirmImport(){
+        guard let next=pendingImport else{return};pendingImport=nil;let previous=model
+        if commit(next,undoSnapshot:previous){undo=previous;message=pendingSummary}
+    }
+    func discardImport(){pendingImport=nil;message="已取消导入，原记录未修改"}
+    func confirmAI(){guard let next=pendingAI else{return};pendingAI=nil;if commit(next){undo=nil;message=pendingAISummary}}
+    func savePaper(_ id:String,name:String,tags:String,note:String){var next=model;next.paperMetadata[id]=["name":name,"tags":tags,"note":note];next.sequence+=1;next.revisions[id]=next.sequence;if commit(next){undo=nil}}
+    func cleanupImages(){var next=model;let n=next.pruneImages();if commit(next){undo=nil;message="已清理 \(n) 项未关联图片"}}
+    func checkDatabase(){do{message=try StudyStore.integrity() ? "SQLite 完整性检查通过":"SQLite 完整性检查异常"}catch{self.error="无法检查数据库"}}
+    func deltaBackup(_ baseURL:URL){
+        let access=baseURL.startAccessingSecurityScopedResource();defer{if access{baseURL.stopAccessingSecurityScopedResource()}}
+        do{let delta=try BackupDelta.create(base:Data(contentsOf:baseURL),current:StudyStore.encode(model));let url=try directory().appendingPathComponent("HuatuStudy-delta-backup.json");try delta.write(to:url,options:.atomic);shareFiles=[url];message="增量备份已生成，恢复时须先恢复所选基础备份。"}catch{self.error="无法生成增量备份，请选择本工具生成的完整备份。"}
     }
     func undoImport(){if let old=undo,commit(old){undo=nil;message="已撤销最近导入"}}
     func annotate(_ id:String,_ key:String,_ value:Any){var next=model;next.annotate(id,key,value);if commit(next){undo=nil}}
@@ -80,21 +101,21 @@ let tintBackground=Color(uiColor:.systemGroupedBackground)
             let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
             guard size<=150_000_000 else{throw Extraction.Failure.tooLarge}
             let b=try Data(contentsOf:url)
-            if backup{let next=try StudyStore.decode(b);try StudyStore.save(next);model=next;storageFailed=false;undo=nil;message="备份已恢复"}
-            else{var next=model;let n=try next.importAI(b);if commit(next){undo=nil;message="新增 \(n) 条AI分析；未知ID及重复项未导入"}}
+            if backup{let obj=try BackupDelta.object(b);let next=try StudyStore.decode(obj["schema"] as? String=="huatustudy.delta.v1" ? BackupDelta.apply(b,to:StudyStore.encode(model)):b);try StudyStore.save(next);model=next;storageFailed=false;undo=nil;message="备份已恢复"}
+            else{var next=model;let n=try next.importAI(b);pendingAISummary="可新增 \(n) 条AI分析；未知ID及重复项未计入。确认后才保存。";pendingAI=next}
         }catch{self.error="文件无法导入：\(error.localizedDescription)"}
     }
     func directory() throws->URL {let d=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true);try FileManager.default.createDirectory(at:d,withIntermediateDirectories:true);return d}
     func backup(){do{let u=try directory().appendingPathComponent("HuatuStudy-backup.json");try StudyStore.encode(model).write(to:u,options:[.atomic,.completeFileProtectionUnlessOpen]);shareFiles=[u]}catch{self.error="备份生成失败"}}
-    func makeExport(ids:Set<String>,range:String,from:Date,to:Date,wrong:Bool,mode:String){
+    func makeExport(ids:Set<String>,range:String,from:Date,to:Date,wrong:Bool,mode:String,filter:String="全部",topic:String="",subject:String="全部"){
         do{
-            let d=try directory();let m=model.scoped(ids,range:range,from:from,to:to)
+            let d=try directory();let m=model.scoped(ids,range:range,from:from,to:to).specialized(ids,filter:filter,topicFilter:topic,subjectFilter:subject)
             var output=m.export(wrongOnly:wrong,cardIDs:ids)
             output["quality"]=m.quality(ids);output["scope"]=range;output["analysisTask"]=mode
             output["reportScopeNote"]="日期未知的报告仅在全部范围导出；不能据此判断当日没有学习。"
             let items=(output["practices"] as? [Obj] ?? []).flatMap{$0["items"] as? [Obj] ?? []}
             let keys=Set(items.flatMap{Extraction.imageURLs($0["question"] ?? [:]).map{Extraction.imageKey($0)}})
-            output["capturedImages"]=m.images.filter{keys.contains($0.key)}
+            output["capturedImages"]=m.resolvedImages(keys)
             output["imageEncoding"]="base64；键为原始图片URL的SHA256（HTML &amp; 已还原）"
             let json=d.appendingPathComponent("学情数据.json")
             try JSONSerialization.data(withJSONObject:output,options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]).write(to:json,options:.atomic)
@@ -107,12 +128,12 @@ let tintBackground=Color(uiColor:.systemGroupedBackground)
             let rows=values.map{$0.map(quote).joined(separator:",")}
             try ("\u{FEFF}日期,练习,学科,题量,正确,错误,作答秒数\n"+rows.joined(separator:"\n")).write(to:csv,atomically:true,encoding:.utf8)
             let pdf=d.appendingPathComponent("学习报告.pdf")
-            try ReportPDF.write(body,items:items,images:m.images,to:pdf)
+            try ReportPDF.write(body,items:items,images:m.resolvedImages(keys),to:pdf)
             let xlsx=d.appendingPathComponent("练习统计.xlsx")
             try Workbook.write([["日期","练习","学科","题量","正确","错误","作答秒数"]]+values,to:xlsx)
             let zip=d.appendingPathComponent("AI学情分析包.zip")
             var contents=[("manifest.json",try JSONSerialization.data(withJSONObject:["schema":"huatustudy.bundle.v1","scope":range,"analysisTask":mode,"quality":m.quality(ids)])),("practices.json",try JSONSerialization.data(withJSONObject:output["practices"] ?? [])),("reports.json",try JSONSerialization.data(withJSONObject:m.reports)),("analysis.md",Data(body.utf8))]
-            for (key,raw) in m.images where keys.contains(key){if let bytes=Data(base64Encoded:raw){let ext=bytes.starts(with:[137,80]) ? "png":bytes.starts(with:[255,216]) ? "jpg":bytes.starts(with:[71,73]) ? "gif":"webp";contents.append(("images/"+key+"."+ext,bytes))}}
+            for (key,raw) in m.resolvedImages(keys){if let bytes=Data(base64Encoded:raw){let ext=bytes.starts(with:[137,80]) ? "png":bytes.starts(with:[255,216]) ? "jpg":bytes.starts(with:[71,73]) ? "gif":"webp";contents.append(("images/"+key+"."+ext,bytes))}}
             try ArchiveFiles.write(contents,to:zip)
             shareFiles=[json,md,pdf,csv,xlsx,zip];preview=body
             message="已生成6种文件。分享成功后可手动标记已导出。"
@@ -131,6 +152,8 @@ struct ContentView:View {
     @State private var confirm=false
     @State private var restoreURL:URL?
     @State private var restoreConfirm=false
+    @AppStorage("appearance") private var appearance="跟随系统"
+    @State private var versionCheck="未检查"
     var body:some View{
         TabView(selection:$tab){
             NavigationStack{Dashboard(vm:vm,go:{tab=$0},pick:{special=0;picker=true})}.tabItem{Label("首页",systemImage:"house.fill")}.tag(0)
@@ -142,6 +165,10 @@ struct ContentView:View {
                     Section("数据管理"){
                         Button{vm.backup()}label:{Label("生成完整备份",systemImage:"externaldrive.badge.plus")}
                         Button{special=2;picker=true}label:{Label("恢复备份",systemImage:"arrow.counterclockwise")}
+                        Button{special=3;picker=true}label:{Label("生成增量备份（选择基础备份）",systemImage:"externaldrive.badge.plus")}
+                        Button("数据库完整性检查"){vm.checkDatabase()}
+                        Button("清理未关联图片"){vm.cleanupImages()}
+                        Text(vm.message).font(.caption).foregroundStyle(.secondary)
                         NavigationLink{TrashView(vm:vm)}label:{Label("回收站",systemImage:"trash")}
                         NavigationLink{HistoryView(vm:vm)}label:{Label("导入与导出历史",systemImage:"clock.arrow.circlepath")}
                         LabeledContent("已捕获图片",value:"\(vm.model.images.count) 张")
@@ -150,16 +177,22 @@ struct ContentView:View {
                     Section("帮助与诊断"){
                         Button{showLogs=true}label:{Label("软件日志",systemImage:"doc.text.magnifyingglass")}
                         Button{guide=true}label:{Label("使用指南",systemImage:"questionmark.circle")}
-                        LabeledContent("版本",value:"1.0.0 · Build 7")
+                        Picker("外观",selection:$appearance){ForEach(["跟随系统","浅色","深色"],id:\.self){Text($0)}}
+                        LabeledContent("版本",value:"1.0.0 · Build 8")
+                        Button("检查 GitHub 正式发布版本"){Task{versionCheck=await ReleaseCheck.latest()}}
+                        Text(versionCheck).font(.caption)
+                        Link("查看发布页面",destination:URL(string:"https://github.com/qimeng321/HuatuStudy/releases")!)
                         Button("清空全部学习记录",role:.destructive){confirm=true}
                     }
                     Section{ForEach(vm.shareFiles,id:\.self){u in if u.lastPathComponent.contains("backup"){ShareLink(item:u){Label("分享备份",systemImage:"square.and.arrow.up")}}}}
                 }.navigationTitle("我的")
             }.tabItem{Label("我的",systemImage:"person.crop.circle")}.tag(4)
-        }.onAppear{vm.restore()}
-        .sheet(isPresented:$picker){DocumentPicker(onPick:{urls in picker=false;if special==0{vm.load(urls)}else if let u=urls.first{if special==1{vm.readSpecial(u,backup:false)}else{restoreURL=u;restoreConfirm=true}}},onCancel:{picker=false}).ignoresSafeArea()}
+        }.preferredColorScheme(appearance=="浅色" ? .light:appearance=="深色" ? .dark:nil).onAppear{vm.restore()}
+        .sheet(isPresented:$picker){DocumentPicker(onPick:{urls in picker=false;if special==0{vm.load(urls)}else if let u=urls.first{if special==1{vm.readSpecial(u,backup:false)}else if special==3{vm.deltaBackup(u)}else{restoreURL=u;restoreConfirm=true}}},onCancel:{picker=false}).ignoresSafeArea()}
         .sheet(isPresented:$showLogs){DiagnosticsView()}
         .sheet(isPresented:$guide){CaptureGuide()}
+        .sheet(isPresented:Binding(get:{vm.pendingImport != nil},set:{if !$0{vm.discardImport()}})){NavigationStack{List{Text(vm.pendingSummary);if let n=vm.pendingImport{let q=n.quality(Set(n.cards.keys));ForEach(q.keys.sorted(),id:\.self){k in LabeledContent(k,value:String(q[k] ?? 0))}};Button("确认保存"){vm.confirmImport()}.buttonStyle(.borderedProminent);Button("取消",role:.cancel){vm.discardImport()}}.navigationTitle("导入前预览")}.interactiveDismissDisabled()}
+        .sheet(isPresented:Binding(get:{vm.pendingAI != nil},set:{if !$0{vm.pendingAI=nil}})){NavigationStack{List{Text(vm.pendingAISummary);Button("确认导入AI分析"){vm.confirmAI()}.buttonStyle(.borderedProminent);Button("取消",role:.cancel){vm.pendingAI=nil}}.navigationTitle("AI导入预览")}.interactiveDismissDisabled()}
         .onOpenURL{u in if u.isFileURL{tab=0;vm.load([u])}}
         .alert("操作提示",isPresented:Binding(get:{!vm.error.isEmpty},set:{if !$0{vm.error=""}})){Button("确定"){vm.error=""}}message:{Text(vm.error)}
         .confirmationDialog("清空本地学习数据？",isPresented:$confirm,titleVisibility:.visible){Button("确认清空",role:.destructive){vm.clear()}}

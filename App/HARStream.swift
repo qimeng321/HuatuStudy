@@ -8,8 +8,8 @@ enum HARStream {
     static func add(_ url:URL,to initial:Extraction,cancel:()->Bool={false}) throws ->(Extraction,Bool){
         let h=try FileHandle(forReadingFrom:url);defer{try? h.close()}
         let size=try h.seekToEnd();guard size<=UInt64(maxFile) else{throw Extraction.Failure.tooLarge};try h.seek(toOffset:0)
-        var hash=SHA256()
-        while let chunk=try h.read(upToCount:262144),!chunk.isEmpty{if cancel(){throw CancellationError()};hash.update(data:chunk)}
+        var hash=SHA256();var first=true
+        while let chunk=try h.read(upToCount:262144),!chunk.isEmpty{if cancel(){throw CancellationError()};if first && chunk.starts(with:[0xEF,0xBB,0xBF]){hash.update(data:Data(chunk.dropFirst(3)))}else{hash.update(data:chunk)};first=false}
         let digest=hash.finalize().map{String(format:"%02x",$0)}.joined()
         if initial.fingerprints.contains(digest){return(initial,false)}
         try h.seek(toOffset:0)

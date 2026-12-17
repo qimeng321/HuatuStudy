@@ -78,9 +78,10 @@ extension Extraction {
         return out
     }
     func quality(_ ids:Set<String>)->[String:Int] {
-        var q=["题目详情缺失":0,"题干缺失":0,"选项缺失":0,"答案缺失":0,"解析缺失":0,"图片缺失":0,"错题详情缺失":0,"判分缺失":0]
+        var q=["答题卡计数不一致":0,"判分与答案疑似冲突":0,"知识点缺失":0,"题目详情缺失":0,"题干缺失":0,"选项缺失":0,"答案缺失":0,"解析缺失":0,"图片缺失":0,"错题详情缺失":0,"判分缺失":0]
         var missingImages=Set<String>()
         for id in ids {guard let c=cards[id] else{continue}
+            let ids=c["questions"] as? [String] ?? [];if let r=c["right"] as? Int,let w=c["wrong"] as? Int,let u=c["unanswered"] as? Int,r+w+u != ids.count{q["答题卡计数不一致",default:0]+=1}
             let standards=Set((c["standardAnswers"] as? [Obj] ?? []).compactMap{Self.present($0["answerList"] ?? NSNull()) ? Self.id($0["questionId"]):nil})
             for (i,k) in (c["questions"] as? [String] ?? []).enumerated(){
                 if Self.at(c["corrects"],i)==nil{q["判分缺失",default:0]+=1}
@@ -88,8 +89,11 @@ extension Extraction {
                 if !Self.present(item["stem"] ?? NSNull()){q["题干缺失",default:0]+=1}
                 if !Self.present(item["choices"] ?? NSNull()){q["选项缺失",default:0]+=1}
                 if !Self.present(item["analysis"] ?? NSNull()){q["解析缺失",default:0]+=1}
+                if !Self.present(item["pointsName"] ?? NSNull()){q["知识点缺失",default:0]+=1}
+                let standard=(c["standardAnswers"] as? [Obj] ?? []).first{Self.id($0["questionId"])==k}?["answerList"] ?? item["answerList"] ?? item["answer"]
+                if let mine=Self.answerCode(Self.at(c["answers"],i)),let expected=Self.answerCode(standard),let status=Self.at(c["corrects"],i) as? Int,((status==1 && mine != expected)||(status==2 && mine==expected)){q["判分与答案疑似冲突",default:0]+=1}
                 if !standards.contains(k) && !Self.present(item["answerList"] ?? item["answer"] ?? NSNull()){q["答案缺失",default:0]+=1}
-                for u in Self.imageURLs(item){let key=Self.imageKey(u);if images[key]==nil{missingImages.insert(key)}}
+                for u in Self.imageURLs(item){let key=Self.imageKey(u);if imageBase64(key)==nil{missingImages.insert(key)}}
             }
         }
         q["图片缺失"]=missingImages.count;return q
@@ -128,5 +132,81 @@ extension Extraction {
             copy.history=history.filter{_,r in guard let d=Self.date(r["pushTimeStamp"] ?? r["pushTime"]) else{return false};return matches(d)}
         }
         return copy
+    }
+}
+
+extension Extraction {
+    func imageBase64(_ key:String)->String? {
+        guard let raw=images[key] else{return nil}
+        if raw.hasPrefix("@"){let target=String(raw.dropFirst());guard let v=images[target],!v.hasPrefix("@") else{return nil};return v}
+        return raw
+    }
+    func resolvedImages(_ keys:Set<String>)->[String:String]{var out=[String:String]();for k in keys{out[k]=imageBase64(k)};return out}
+    mutating func pruneImages()->Int{
+        let used=Set(questions.values.flatMap{Self.imageURLs($0).map{Self.imageKey($0)}})
+        let old=images.count
+        images=resolvedImages(used)
+        return old-images.count
+    }
+    static func answerCode(_ v:Any?)->String?{
+        guard let v=v else{return nil}
+        let list=(v as? [Any]) ?? [v]
+        var out=[String]()
+        for x in list{
+            let s=Self.value(x).trimmingCharacters(in:.whitespacesAndNewlines).uppercased()
+            if ["A","B","C","D","E"].contains(s){out.append(s)}
+            else if let n=Int(s),(1...5).contains(n){out.append(String(UnicodeScalar(64+n)!))}
+            else{return nil}
+        }
+        return out.isEmpty ? nil:out.sorted().joined()
+    }
+    func titleFor(_ id:String)->String{if let name=paperMetadata[id]?["name"] as? String,!name.isEmpty{return name};return Self.value(cards[id]?["name"] ?? trash[id]?["name"])}
+    func topic(_ id:String)->String{let v=questions[id]?["pointsName"];let s=Self.value(v);return s=="未捕获" || s.isEmpty ? "未分类":s}
+    func category(_ id:String,card:Obj)->[String]{
+        let sub=subject(card);let t=topic(id)
+        let candidates=["图形推理","定义判断","类比推理","逻辑判断","主旨概括","逻辑填空","语句表达","数学运算","资料分析","常识判断","政治理论"]
+        return [sub,candidates.first{t.contains($0)} ?? "未细分",t]
+    }
+    func advanced(_ ids:Set<String>)->(timed:Int,mean:Double,median:Double,repeated:Int,recovered:Int,persistent:Int){
+        var times=[Double](),history=[String:[(Date,Int)]]()
+        for id in ids{guard let c=cards[id] else{continue};for (i,q) in (c["questions"] as? [String] ?? []).enumerated(){
+            if let t=Double(Self.value(Self.at(c["times"],i))),t>=0,t.isFinite{times.append(t)}
+            if let date=Self.date(c["createTime"]),let s=Self.at(c["corrects"],i) as? Int,s==1 || s==2{history[q,default:[]].append((date,s))}
+        }}
+        times.sort()
+        let mid=times.count/2
+        let med=times.isEmpty ? 0:(times.count%2==0 ? (times[mid-1]+times[mid])/2:times[mid])
+        var repeated=0,recovered=0,persistent=0
+        for h in history.values where h.count>1{let sorted=h.sorted{$0.0<$1.0};guard sorted.first!.0 != sorted.last!.0 else{continue};repeated+=1;if sorted.first!.1==2 && sorted.last!.1==1{recovered+=1};if sorted.first!.1==2 && sorted.last!.1==2{persistent+=1}}
+        return (times.count,times.isEmpty ? 0:times.reduce(0,+)/Double(times.count),med,repeated,recovered,persistent)
+    }
+    func knowledgeStats(_ ids:Set<String>)->[(String,Int,Int)]{
+        var result=[String:(Int,Int)]()
+        for id in ids{guard let c=cards[id] else{continue};for (i,q) in (c["questions"] as? [String] ?? []).enumerated(){let name=category(q,card:c).joined(separator:" / ");let old=result[name] ?? (0,0);result[name]=(old.0+1,old.1+(Self.at(c["corrects"],i) as? Int==1 ? 1:0))}}
+        return result.map{($0.key,$0.value.0,$0.value.1)}.sorted{$0.1>$1.1}
+    }
+    func specialized(_ ids:Set<String>,filter:String,topicFilter:String,subjectFilter:String)->Extraction{
+        var next=self
+        let wrongCounts=wrongs()
+        for id in ids{guard var c=cards[id] else{continue};let qs=c["questions"] as? [String] ?? []
+            if subjectFilter != "全部" && subject(c) != subjectFilter{next.cards.removeValue(forKey:id);continue}
+            let keep=qs.indices.filter{i in
+                let q=qs[i],a=annotations[q] ?? [:]
+                let topicOK=topicFilter.isEmpty || topic(q).localizedCaseInsensitiveContains(topicFilter)
+                if !topicOK{return false}
+                if filter=="重复错题"{return wrongCounts[q,default:0]>1 && Self.at(c["corrects"],i) as? Int==2}
+                if filter=="蒙对题目"{return a["guessed"] as? Bool==true}
+                if filter=="重点收藏"{return a["starred"] as? Bool==true}
+                return true
+            }
+            if keep.isEmpty{next.cards.removeValue(forKey:id);continue}
+            if keep.count==qs.count{continue}
+            c["originalQuestionNumbers"]=keep.map{$0+1};c["questions"]=keep.map{qs[$0]}
+            for field in ["answers","corrects","times"]{let old=c[field];c[field]=keep.map{Self.at(old,$0) ?? NSNull()}}
+            c["right"]=keep.indices.filter{Self.at(c["corrects"],$0) as? Int==1}.count;c["wrong"]=keep.indices.filter{Self.at(c["corrects"],$0) as? Int==2}.count
+            c.removeValue(forKey:"expendTime");c.removeValue(forKey:"score");c.removeValue(forKey:"unanswered");c.removeValue(forKey:"points")
+            next.cards[id]=c
+        }
+        return next
     }
 }

@@ -5,7 +5,7 @@ import zlib
 // Never trusts entry paths or extracts arbitrary paths; callers use generated file names.
 enum ArchiveFiles {
     enum Failure:Error{case invalid,tooLarge,unsupported}
-    static let limit=512_000_000
+    static let limit=256_000_000
     static func u16(_ d:Data,_ i:Int)throws->Int{guard i>=0,i+2<=d.count else{throw Failure.invalid};return Int(d[i])|Int(d[i+1])<<8}
     static func u32(_ d:Data,_ i:Int)throws->Int{guard i>=0,i+4<=d.count else{throw Failure.invalid};return Int(d[i])|Int(d[i+1])<<8|Int(d[i+2])<<16|Int(d[i+3])<<24}
     static func crc(_ d:Data)->UInt32{d.withUnsafeBytes{UInt32(crc32(0,$0.bindMemory(to:UInt8.self).baseAddress,uInt(d.count)))}}
@@ -21,7 +21,7 @@ enum ArchiveFiles {
             stream.avail_in=uInt(d.count);stream.next_out=out.bindMemory(to:UInt8.self).baseAddress;stream.avail_out=uInt(outCount)
             return inflate(&stream,Z_FINISH)
         }}
-        guard code==Z_STREAM_END,stream.total_out==size else{throw Failure.invalid}
+        guard code==Z_STREAM_END,Int(stream.total_out)==size else{throw Failure.invalid}
         return Data(output.prefix(size))
     }
     static func entries(_ url:URL,accept:(String)->Bool)throws->[(String,Data)]{

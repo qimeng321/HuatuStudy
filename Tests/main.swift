@@ -34,3 +34,24 @@ precondition(aiCount==1 && aiAgain==0)
 let round=try StudyStore.decode(StudyStore.encode(copy))
 precondition(round.annotations["1"]?["starred"] as? Bool==true && round.imports.count==2)
 print("PASS quality, annotation and AI exchange")
+
+let baseData=try StudyStore.encode(restored)
+let currentData=try StudyStore.encode(copy)
+let delta=try BackupDelta.create(base:baseData,current:currentData)
+let applied=try BackupDelta.apply(delta,to:baseData)
+let appliedModel=try StudyStore.decode(applied)
+precondition(appliedModel.annotations["1"]?["starred"] as? Bool==true)
+let temp=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+try b.write(to:temp);defer{try? FileManager.default.removeItem(at:temp)}
+let streamed=try HARStream.add(temp,to:Extraction())
+precondition(streamed.0.matchedCount==1 && streamed.0.files==1)
+let zipped=temp.appendingPathExtension("zip")
+try ArchiveFiles.write([("sample.har",b)],to:zipped)
+defer{try? FileManager.default.removeItem(at:zipped)}
+let unpacked=try ArchiveFiles.entries(zipped){$0.hasSuffix(".har")}
+precondition(unpacked.count==1 && unpacked[0].1==b)
+let excel=temp.appendingPathExtension("xlsx")
+try Workbook.write([["日期","练习","学科","题量"],["2026-12-17","测试","判断","1"]],to:excel)
+defer{try? FileManager.default.removeItem(at:excel)}
+precondition(try ArchiveFiles.entries(excel){$0=="xl/worksheets/sheet1.xml"}.count==1)
+print("PASS delta backup, streaming HAR, ZIP round trip, XLSX")

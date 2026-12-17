@@ -59,7 +59,7 @@ struct LibraryView:View{
     @State private var search=""
     @State private var subject="全部"
     @State private var scope="全部"
-    var ids:[String]{vm.model.selection(scope).filter{id in guard let c=vm.model.cards[id] else{return false};return (subject=="全部" || vm.model.subject(c)==subject) && (search.isEmpty || Extraction.value(c["name"]).localizedCaseInsensitiveContains(search))}.sorted{a,b in
+    var ids:[String]{vm.model.selection(scope).filter{id in guard let c=vm.model.cards[id] else{return false};return (subject=="全部" || vm.model.subject(c)==subject) && (search.isEmpty || (vm.model.titleFor(id)+" "+Extraction.value(vm.model.paperMetadata[id]?["tags"])).localizedCaseInsensitiveContains(search))}.sorted{a,b in
         let x=vm.model.dayFor(vm.model.cards[a] ?? [:]),y=vm.model.dayFor(vm.model.cards[b] ?? [:]);return x==y ? a>b:x>y
     }}
     var body:some View{
@@ -75,7 +75,7 @@ struct LibraryView:View{
                     NavigationLink{PracticeDetail(vm:vm,cardID:id)}label:{
                         HStack{
                             Image(systemName:"list.clipboard").font(.title2).foregroundStyle(accent).padding(9).background(accent.opacity(0.09),in:RoundedRectangle(cornerRadius:10))
-                            VStack(alignment:.leading,spacing:5){Text(Extraction.value(c["name"])).font(.subheadline.bold());Text(vm.model.subject(c)+" · "+vm.model.dayFor(c)).font(.caption).foregroundStyle(.secondary);Text("详情 \((c["questions"] as? [String] ?? []).filter{vm.model.questions[$0] != nil}.count)/\((c["questions"] as? [String] ?? []).count)").font(.caption2)}
+                            VStack(alignment:.leading,spacing:5){Text(vm.model.titleFor(id)).font(.subheadline.bold());Text(vm.model.subject(c)+" · "+vm.model.dayFor(c)).font(.caption).foregroundStyle(.secondary);Text("详情 \((c["questions"] as? [String] ?? []).filter{vm.model.questions[$0] != nil}.count)/\((c["questions"] as? [String] ?? []).count)").font(.caption2)}
                             Spacer();let n=(c["questions"] as? [String] ?? []).count
                             Text(n>0 ? String(format:"%.0f%%",100*Double(c["right"] as? Int ?? 0)/Double(n)):"—").foregroundStyle(.green).font(.headline.monospacedDigit())
                         }
@@ -90,12 +90,15 @@ struct PracticeDetail:View{
     @ObservedObject var vm:StudyVM
     let cardID:String
     @State private var filter="全部题目"
+    @State private var editPaper=false
     var card:Obj{vm.model.cards[cardID] ?? [:]}
     var ids:[String]{card["questions"] as? [String] ?? []}
     var body:some View{
         ScrollView{VStack(spacing:15){
             Panel{
-                Text(Extraction.value(card["name"])).font(.headline)
+                Text(vm.model.titleFor(cardID)).font(.headline)
+                Button("编辑名称、标签和备注"){editPaper=true}.font(.caption)
+                if let meta=vm.model.paperMetadata[cardID]{Text(Extraction.value(meta["tags"])).font(.caption);Text(Extraction.value(meta["note"])).font(.caption)}
                 Text(vm.model.dayFor(card)).font(.caption).foregroundStyle(.secondary)
                 HStack{Metric(title:"总题量",value:"\(ids.count)");Metric(title:"正确率",value:ids.isEmpty ? "—":String(format:"%.0f%%",100*Double(card["right"] as? Int ?? 0)/Double(ids.count)),color:.green);Metric(title:"错题数",value:Extraction.value(card["wrong"]),color:.red)}
                 ProgressView(value:Double(card["right"] as? Int ?? 0),total:Double(max(1,ids.count))).tint(.green)
@@ -111,7 +114,7 @@ struct PracticeDetail:View{
             Panel{ForEach(ids.indices.filter{i in filter=="全部题目" || (filter=="错题" && Extraction.at(card["corrects"],i) as? Int==2) || (filter=="缺失详情" && vm.model.questions[ids[i]]==nil)},id:\.self){i in
                 NavigationLink{QuestionView(vm:vm,id:ids[i],cardID:cardID,index:i)}label:{VStack(alignment:.leading,spacing:5){Text("第 \(i+1) 题").bold();Text(Extraction.plain(Extraction.value(vm.model.questions[ids[i]]?["stem"]))).lineLimit(2).font(.subheadline).foregroundStyle(.secondary)}.frame(maxWidth:.infinity,alignment:.leading)};Divider()
             }}
-        }.padding()}.background(tintBackground).navigationTitle("试卷详情").navigationBarTitleDisplayMode(.inline)
+        }.padding()}.background(tintBackground).navigationTitle("试卷详情").navigationBarTitleDisplayMode(.inline).sheet(isPresented:$editPaper){PaperEditor(vm:vm,id:cardID)}
     }
 }
 struct QuestionView:View{
@@ -131,7 +134,8 @@ struct QuestionView:View{
         ScrollView{VStack(spacing:14){
             Panel{
                 Text("题目 "+(index.map{String($0+1)} ?? id)).font(.headline)
-                Text(Extraction.value(q["pointsName"])).font(.caption).foregroundStyle(accent)
+                Text(vm.model.category(id,card:card).joined(separator:" / ")).font(.caption).foregroundStyle(accent)
+                if let source=vm.model.provenance["question:"+id]{DisclosureGroup("字段来源"){ForEach(source.keys.sorted(),id:\.self){k in LabeledContent(k,value:"导入批次 "+String(source[k] ?? 0))}}}
                 if q.isEmpty{Label("缺少题目详情，请补抓",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)}
                 if let m=q["material"]{rich(m)}
                 rich(q["stem"] ?? "未捕获")
@@ -165,7 +169,7 @@ struct QuestionView:View{
     @ViewBuilder func rich(_ value:Any)->some View{
         Text(Extraction.plain(Extraction.value(value))).font(.body).textSelection(.enabled)
         ForEach(Array(Set(Extraction.imageURLs(value))).sorted(),id:\.self){url in
-            if let raw=vm.model.images[Extraction.imageKey(url)],let data=Data(base64Encoded:raw),let ui=UIImage(data:data){Image(uiImage:ui).resizable().scaledToFit().frame(maxWidth:.infinity)}
+            if let raw=vm.model.imageBase64(Extraction.imageKey(url)),let data=Data(base64Encoded:raw),let ui=UIImage(data:data){Image(uiImage:ui).resizable().scaledToFit().frame(maxWidth:.infinity)}
             else{Label("图片未捕获",systemImage:"photo.badge.exclamationmark").font(.caption).foregroundStyle(.orange)}
         }
     }
@@ -187,7 +191,7 @@ struct ReportsView:View{
     @ObservedObject var vm:StudyVM
     var body:some View{
         List{ForEach(Set(vm.model.reports.keys).union(vm.model.history.keys).sorted(by:>),id:\.self){id in
-            NavigationLink{ScrollView{Text(render(vm.model.reports[id] ?? vm.model.history[id] ?? [:])).padding().textSelection(.enabled)}.navigationTitle("报告详情")}label:{VStack(alignment:.leading){Text("辅导报告 "+id).font(.headline);Text(vm.model.reports[id]==nil ? "缺少详细报告":"已捕获详细报告").font(.caption).foregroundStyle(vm.model.reports[id]==nil ? Color.orange:Color.green)}}
+            NavigationLink{ReportDetailView(report:vm.model.reports[id] ?? vm.model.history[id] ?? [:],complete:vm.model.reports[id] != nil)}label:{VStack(alignment:.leading){Text("辅导报告 "+id).font(.headline);Text(vm.model.reports[id]==nil ? "缺少详细报告":"已捕获详细报告").font(.caption).foregroundStyle(vm.model.reports[id]==nil ? Color.orange:Color.green)}}
         }}.navigationTitle("每日辅导报告")
     }
     func render(_ obj:Obj)->String{guard let d=try? JSONSerialization.data(withJSONObject:obj,options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]) else{return "无法显示"};return String(data:d,encoding:.utf8) ?? ""}
@@ -213,6 +217,8 @@ struct StatisticsView:View{
             Panel{HStack{Metric(title:"做题数",value:"\(s.total)");Metric(title:"正确率",value:s.total==0 ? "—":String(format:"%.1f%%",100*Double(s.right)/Double(s.total)),color:.green);Metric(title:"错题",value:"\(s.wrong)",color:.red)}
                 Text("作答记录 \(s.seconds/60) 分钟 · 非总学习时间").font(.caption).foregroundStyle(.secondary)}
             Panel{Text("正确率趋势").font(.headline);Chart{ForEach(grouped.keys.filter{$0 != "日期未知"}.sorted(),id:\.self){day in let cs=grouped[day] ?? [];let n=cs.reduce(0){$0+($1["questions"] as? [String] ?? []).count};let right=cs.reduce(0){$0+($1["right"] as? Int ?? 0)};if n>0{LineMark(x:.value("日期",day),y:.value("正确率",100*Double(right)/Double(n))).foregroundStyle(accent);PointMark(x:.value("日期",day),y:.value("正确率",100*Double(right)/Double(n))).foregroundStyle(accent)}}}.chartYScale(domain:0...100).frame(height:190)}
+            Panel{let a=vm.model.advanced(ids);Text("答题速度与复习效果").font(.headline);LabeledContent("有效单题耗时样本",value:String(a.timed));LabeledContent("平均 / 中位用时",value:a.timed==0 ? "—":String(format:"%.1f / %.1f 秒",a.mean,a.median));LabeledContent("有日期的重复作答题",value:String(a.repeated));LabeledContent("首次错最近对",value:String(a.recovered));LabeledContent("首次及最近均错",value:String(a.persistent))}
+            Panel{Text("知识点统计").font(.headline);ForEach(vm.model.knowledgeStats(ids).prefix(40),id:\.0){row in VStack(alignment:.leading){Text(row.0).font(.caption);Text("\(row.2)/\(row.1) 正确");ProgressView(value:Double(row.2),total:Double(max(1,row.1)))}}}
             Panel{Text("学科表现").font(.headline);ForEach(Extraction.subjects,id:\.self){subject in let part=ids.filter{vm.model.subject(vm.model.cards[$0] ?? [:])==subject};let st=vm.model.stats(part);if st.total>0{HStack{Text(subject);Spacer();Text("\(st.total)题 · "+String(format:"%.1f%%",100*Double(st.right)/Double(st.total))).font(.caption)};ProgressView(value:Double(st.right),total:Double(st.total))}}}
         }.padding()}.background(tintBackground).navigationTitle("统计分析")
     }
@@ -228,6 +234,9 @@ struct AIView:View{
     @State private var cardID=""
     @State private var generated:Set<String>=[]
     @State private var generatedMode=""
+    @State private var specialFilter="全部"
+    @State private var topicFilter=""
+    @State private var subjectFilter="全部"
     var ids:Set<String>{cardID.isEmpty ? vm.model.selection(scope,from:from,to:to):Set([cardID])}
     var body:some View{
         List{
@@ -237,12 +246,15 @@ struct AIView:View{
                 Picker("时间范围",selection:$scope){ForEach(["今天","昨天","近7天","近30天","全部","日期未知","自定义","新增及更新"],id:\.self){Text($0)}}
                 if scope=="自定义"{DatePicker("开始",selection:$from,displayedComponents:.date);DatePicker("结束",selection:$to,displayedComponents:.date)}
                 Picker("指定练习",selection:$cardID){Text("按时间范围").tag("");ForEach(vm.model.cards.keys.sorted(),id:\.self){id in Text(Extraction.value(vm.model.cards[id]?["name"])).tag(id)}}
+                Picker("专项筛选",selection:$specialFilter){ForEach(["全部","重复错题","蒙对题目","重点收藏"],id:\.self){Text($0)}}
+                Picker("学科筛选",selection:$subjectFilter){ForEach(["全部"]+Extraction.subjects,id:\.self){Text($0)}}
+                TextField("知识点关键词（可选）",text:$topicFilter)
                 Toggle("只导出错题",isOn:$wrong)
                 LabeledContent("选择练习",value:"\(ids.count) 套")
-                Button("生成 JSON / Markdown / PDF / CSV"){generated=ids;generatedMode=mode;vm.makeExport(ids:ids,range:cardID.isEmpty ? scope:"指定练习",from:from,to:to,wrong:wrong,mode:mode)}.disabled(vm.busy || !vm.model.hasData)
+                Button("生成 JSON / MD / PDF / XLSX / CSV / ZIP"){generated=ids;generatedMode=mode;vm.makeExport(ids:ids,range:cardID.isEmpty ? scope:"指定练习",from:from,to:to,wrong:wrong,mode:mode,filter:specialFilter,topic:topicFilter,subject:subjectFilter)}.disabled(vm.busy || !vm.model.hasData)
                 ForEach(vm.shareFiles.filter{!$0.lastPathComponent.contains("backup")},id:\.self){url in ShareLink(item:url){Label("分享 "+url.pathExtension.uppercased(),systemImage:"square.and.arrow.up")}}
                 if !vm.preview.isEmpty{NavigationLink("导出预览"){ScrollView{Text(vm.preview).padding().textSelection(.enabled)}}}
-                if !generated.isEmpty && !vm.shareFiles.isEmpty{Button("确认已发送，标记增量记录"){vm.mark(generated,mode:generatedMode);generated=[]}}
+                if specialFilter=="全部" && topicFilter.isEmpty && subjectFilter=="全部" && !generated.isEmpty && !vm.shareFiles.isEmpty{Button("确认已发送，标记增量记录"){vm.mark(generated,mode:generatedMode);generated=[]}}
             }
             Section("导入 AI 分析结果"){
                 Button(action:importAI){Label("选择分析 JSON",systemImage:"square.and.arrow.down")}
