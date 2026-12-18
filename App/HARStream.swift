@@ -22,7 +22,8 @@ enum HARStream {
             hash.update(data:first && chunk.starts(with:[0xEF,0xBB,0xBF]) ? Data(chunk.dropFirst(3)):chunk);first=false
         }
         let digest=hash.finalize().map{String(format:"%02x",$0)}.joined()
-        if initial.fingerprints.contains(digest){return(initial,false)}
+        if initial.fingerprints.contains(Extraction.replayKey(digest)){return(initial,false)}
+        let replay=initial.fingerprints.contains(digest)
         try h.seek(toOffset:0)
         var m=initial
         let before=(m.cards.count,m.questions.count,m.reports.count,m.images.count)
@@ -83,7 +84,7 @@ enum HARStream {
         }
         guard found && closed && finished && stack.isEmpty && !quoted && !capturing else{throw Extraction.Failure.invalid}
         if cancel(){throw CancellationError()}
-        m.files+=1;m.entries+=count;m.fingerprints.insert(digest)
+        if !replay{m.files+=1;m.entries+=count};m.fingerprints.insert(digest);m.fingerprints.insert(Extraction.replayKey(digest))
         m.finishImport(beforeCards:before.0,beforeQuestions:before.1,beforeReports:before.2,oldImages:before.3,count:count)
         return(m,true)
     }

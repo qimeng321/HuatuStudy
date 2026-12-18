@@ -82,12 +82,13 @@ final class ImportCancellation:@unchecked Sendable{
             }
             busy=false;operation=""
             if cancelled{message="已取消，本批未保存"}
-            else if staged.files==prior.files{message=failures.isEmpty ? "全部文件已导入过，无新增记录":(dup>0 ? "部分文件已存在，其余未成功导入":"没有成功导入的文件");if !failures.isEmpty{error=message+"\n"+failures.joined(separator:"\n")}}
+            else if staged.sequence==prior.sequence{message=failures.isEmpty ? "全部文件已导入过，无新增记录":(dup>0 ? "部分文件已存在，其余未成功导入":"没有成功导入的文件");if !failures.isEmpty{error=message+"\n"+failures.joined(separator:"\n")}}
             else{
-                pendingSummary="新增 \(staged.files-prior.files) 份文件 · 重复 \(dup) 份 · 失败 \(failures.count) 份\n新增试卷 \(staged.cards.count-prior.cards.count) 套 · 题目 \(staged.questions.count-prior.questions.count) 道 · 报告 \(staged.reports.count-prior.reports.count) 份"
+                pendingSummary="新增试卷 \(staged.cards.count-prior.cards.count) 套 · 新增题目详情 \(staged.questions.count-prior.questions.count) 道\n已匹配 \(staged.matchedCount)/\(staged.questionCount) 道题 · 重复 \(dup) 份 · 失败 \(failures.count) 份"
+                if staged.cards.isEmpty{pendingSummary+="\n尚未取得答题卡，请在华图打开试卷解析页面后补抓。"}
                 pendingStatus=failures.isEmpty ? "导入成功":"部分导入成功（\(failures.count)份文件未成功）"
                 if !failures.isEmpty{pendingSummary+="\n"+failures.joined(separator:"\n")}
-                pendingImport=staged;message="导入预览已生成，确认后保存"
+                pendingImport=staged;confirmImport()
             }
             Diagnostics.shared.add(.importBatch,["added":staged.files-prior.files,"duplicates":dup,"errors":failures.count])
             busy=false
@@ -251,69 +252,13 @@ final class ImportCancellation:@unchecked Sendable{
 }
 struct ContentView:View {
     @StateObject var vm=StudyVM()
-    @State private var showSettings=false
     @State private var picker=false
-    @State private var special=0
-    @State private var showLogs=false
-    @State private var guide=false
-    @State private var manual=false
-    @State private var confirm=false
-    @State private var restoreURL:URL?
-    @State private var restoreConfirm=false
-    @AppStorage("appearance") private var appearance="跟随系统"
-    @State private var versionCheck="未检查"
     var body:some View{
-        NavigationStack{
-            SimpleHome(vm:vm,pick:{special=0;picker=true},settings:{showSettings=true})
-        .navigationDestination(isPresented:$showSettings){
-            Group{
-                List{
-                    Section("进阶功能"){
-                        NavigationLink("学习档案"){LibraryView(vm:vm)}
-                        NavigationLink("详细统计"){StatisticsView(vm:vm)}
-                        NavigationLink("错题管理"){WrongLibrary(vm:vm)}
-                        NavigationLink("其他导出与AI回传"){AIView(vm:vm,importAI:{special=1;picker=true})}
-                    }
-                    Section("数据管理"){
-                        Button("录入纸质试卷成绩"){manual=true}
-                        Button{vm.backup()}label:{Label("生成完整备份",systemImage:"externaldrive.badge.plus")}
-                        Button{special=2;picker=true}label:{Label("恢复备份",systemImage:"arrow.counterclockwise")}
-                        Button{special=3;picker=true}label:{Label("生成增量备份（选择基础备份）",systemImage:"externaldrive.badge.plus")}
-                        Button("数据库完整性检查"){vm.checkDatabase()}
-                        Button("清理未关联图片"){vm.cleanupImages()}
-                        Text(vm.message).font(.caption).foregroundStyle(.secondary)
-                        NavigationLink{TrashView(vm:vm)}label:{Label("回收站",systemImage:"trash")}
-                        NavigationLink{HistoryView(vm:vm)}label:{Label("导入与导出历史",systemImage:"clock.arrow.circlepath")}
-                        LabeledContent("已捕获图片",value:"\(vm.model.imageCount) 张")
-                        LabeledContent("图片编码大小",value:ByteCountFormatter.string(fromByteCount:Int64(vm.model.images.values.reduce(0){$0+$1.utf8.count}),countStyle:.file))
-                    }
-                    Section("帮助与诊断"){
-                        Button{showLogs=true}label:{Label("软件日志",systemImage:"doc.text.magnifyingglass")}
-                        Button{guide=true}label:{Label("使用指南",systemImage:"questionmark.circle")}
-                        Picker("外观",selection:$appearance){ForEach(["跟随系统","浅色","深色"],id:\.self){Text($0)}}
-                        LabeledContent("版本",value:"1.0.0 · Build 10")
-                        Button("检查 GitHub 正式发布版本"){Task{versionCheck=await ReleaseCheck.latest()}}
-                        Text(versionCheck).font(.caption)
-                        Link("查看发布页面",destination:URL(string:"https://github.com/qimeng321/HuatuStudy/releases")!)
-                        Button("清空全部学习记录",role:.destructive){confirm=true}
-                    }
-                    Section{ForEach(vm.shareFiles,id:\.self){u in if u.lastPathComponent.contains("backup"){ShareLink(item:u){Label("分享备份",systemImage:"square.and.arrow.up")}}}}
-                }.navigationTitle("设置")
-                .toolbar{ToolbarItem(placement:.confirmationAction){Button("完成"){showSettings=false}}}
-            }
-        }
-        }
-.preferredColorScheme(appearance=="浅色" ? .light:appearance=="深色" ? .dark:nil).onAppear{vm.restore()}
-        .sheet(isPresented:$picker){DocumentPicker(onPick:{urls in picker=false;if special==0{vm.load(urls)}else if let u=urls.first{if special==1{vm.readSpecial(u,backup:false)}else if special==3{vm.deltaBackup(u)}else{restoreURL=u;restoreConfirm=true}}},onCancel:{picker=false}).ignoresSafeArea()}
-        .sheet(isPresented:$showLogs){DiagnosticsView()}
-        .sheet(isPresented:$guide){CaptureGuide()}
-        .sheet(isPresented:$manual){ManualPracticeView(vm:vm)}
-        .sheet(isPresented:Binding(get:{vm.pendingImport != nil},set:{if !$0{vm.discardImport()}})){NavigationStack{List{Text(vm.pendingSummary);if let n=vm.pendingImport{let q=n.quality(Set(n.cards.keys));ForEach(q.keys.sorted(),id:\.self){k in LabeledContent(k,value:String(q[k] ?? 0))}};Button("确认保存"){vm.confirmImport()}.buttonStyle(.borderedProminent);Button("取消",role:.cancel){vm.discardImport()}}.navigationTitle("导入前预览")}.interactiveDismissDisabled()}
-        .sheet(isPresented:Binding(get:{vm.pendingAI != nil},set:{if !$0{vm.pendingAI=nil}})){NavigationStack{List{Text(vm.pendingAISummary);Button("确认导入AI分析"){vm.confirmAI()}.buttonStyle(.borderedProminent);Button("取消",role:.cancel){vm.pendingAI=nil}}.navigationTitle("AI导入预览")}.interactiveDismissDisabled()}
-        .onOpenURL{u in if u.isFileURL{showSettings=false;vm.load([u])}}
-        .alert("操作提示",isPresented:Binding(get:{!vm.error.isEmpty},set:{if !$0{vm.error=""}})){Button("确定"){vm.error=""}}message:{Text(vm.error)}
-        .confirmationDialog("清空本地学习数据？",isPresented:$confirm,titleVisibility:.visible){Button("确认清空",role:.destructive){vm.clear()}}
-        .confirmationDialog("备份将替换本机学习记录，确认恢复？",isPresented:$restoreConfirm,titleVisibility:.visible){Button("确认恢复",role:.destructive){if let u=restoreURL{vm.readSpecial(u,backup:true)}}}
+        SimpleHome(vm:vm,pick:{picker=true})
+            .onAppear{vm.restore()}
+            .sheet(isPresented:$picker){DocumentPicker(onPick:{urls in picker=false;vm.load(urls)},onCancel:{picker=false}).ignoresSafeArea()}
+            .onOpenURL{u in if u.isFileURL{vm.load([u])}}
+            .alert("操作提示",isPresented:Binding(get:{!vm.error.isEmpty},set:{if !$0{vm.error=""}})){Button("确定"){vm.error=""}}message:{Text(vm.error)}
     }
 }
 struct DocumentPicker:UIViewControllerRepresentable {

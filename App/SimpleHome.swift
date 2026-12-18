@@ -4,7 +4,6 @@ import SwiftUI
 struct SimpleHome:View{
     @ObservedObject var vm:StudyVM
     let pick:()->Void
-    let settings:()->Void
     @State private var chosen=""
     var days:[String]{Set(vm.model.cards.values.map{vm.model.dayFor($0)}).filter{$0 != "日期未知"}.sorted(by:>)}
     var today:String{Extraction.day(Date())}
@@ -21,9 +20,9 @@ struct SimpleHome:View{
         ScrollView{
             VStack(alignment:.leading,spacing:20){
                 HStack(alignment:.center){
-                    VStack(alignment:.leading,spacing:4){Text("学情助手").font(.largeTitle.bold());Text("少一点整理，多一点复习。").font(.subheadline).foregroundStyle(.secondary)}
+                    VStack(alignment:.leading,spacing:4){Text("学情助手").font(.largeTitle.bold());Text("试题抓包 · 一键复习").font(.subheadline).foregroundStyle(.secondary)}
                     Spacer()
-                    Button(action:settings){Image(systemName:"gearshape").font(.title2).frame(width:46,height:46).background(Color(uiColor:.secondarySystemGroupedBackground),in:Circle())}.disabled(vm.busy).accessibilityLabel("设置")
+                    Text("B11").font(.caption2.monospaced()).foregroundStyle(.secondary)
                 }
                 VStack(alignment:.leading,spacing:18){
                     HStack{
@@ -57,17 +56,17 @@ struct SimpleHome:View{
                     }
                     if vm.busy{ProgressView(value:vm.progress);if ["图片补全","导入"].contains(vm.operation){Button("取消",role:.cancel){vm.cancel()}.font(.caption)}}
                     if !vm.message.isEmpty{Text(vm.message).font(.caption).foregroundStyle(.secondary)}
-                    if vm.storageFailed{Text("本地存储异常，请在设置中恢复备份。").font(.caption).foregroundStyle(.orange)}
-                    if matched<stats.total{NavigationLink("查看待补抓题目"){QualityView(vm:vm)}.font(.subheadline)}
+                    if vm.storageFailed{Text("本地存储异常，原数据已保护，请勿卸载。").font(.caption).foregroundStyle(.orange)}
+                    if matched<stats.total{Text("在华图打开缺失试卷的解析页面，再导入抓包。").font(.caption).foregroundStyle(.secondary)}
                 }
                 HStack{
-                    NavigationLink{LibraryView(vm:vm)}label:{Label("历史记录",systemImage:"books.vertical").font(.subheadline)}
+                    Text("学习日期可在上方切换").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     if vm.undo != nil{Button("撤销导入"){vm.undoImport();vm.reviewFile=nil}.font(.subheadline).disabled(vm.busy)}
                 }.padding(.horizontal,4)
             }.padding(20).frame(maxWidth:560).frame(maxWidth:.infinity)
         }.background(tintBackground).toolbar(.hidden,for:.navigationBar)
-        .onChange(of:vm.model.files){_,_ in chosen="";vm.reviewFile=nil}
+        .onChange(of:vm.model.sequence){_,_ in if vm.operation != "图片补全" && vm.operation != "复习包"{chosen="";vm.reviewFile=nil}}
     }
     func generate(){vm.completeReview(ids:ids,range:scope,from:selectedDate,to:selectedDate)}
     func number(_ label:String,_ value:String)->some View{VStack(alignment:.leading,spacing:6){Text(value).font(.system(size:32,weight:.semibold,design:.rounded)).monospacedDigit();Text(label).font(.caption).foregroundStyle(.white.opacity(0.8))}.frame(maxWidth:.infinity,alignment:.leading)}

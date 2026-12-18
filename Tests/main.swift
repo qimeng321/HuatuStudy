@@ -126,3 +126,30 @@ precondition(dated.missingQuestionRows(["yesterday"]).count==1)
 dated.cards["today"]=["questions":[String](),"createTime":"2026-12-18 08:00:00"]
 precondition(dated.reviewDateLabel(["yesterday","today"])=="2026-12-17至2026-12-18")
 print("PASS date-based export name and missing-question manifest")
+
+
+// Synthetic daily test shape: two repeated responses, choice and blank question.
+// No real HAR, personal answers, credentials or question bank committed.
+let dailyEntries=try [
+    entry("/q/v4/questions",["singleQuestions":[["id":101,"type":99,"stem":"测试选择","choices":["甲","乙"],"answerList":["2"]],["id":102,"type":137,"stem":"测试填空","answers":[["示例"]],"blankNum":1]]]),
+    entry("/p/v1/practices/123456",["idStr":"123456","name":"每日测试","createTime":1797166240153 as Int64,"paper":["questions":[101,102]],"rcount":0,"wcount":1,"ucount":1,"answers":["1","0"],"corrects":[2,0],"subAnswers":[[],[""]],"standardAnswers":[["questionId":101,"answerList":["2"]],["questionId":102,"answers":[["示例"]]]]]),
+    entry("/p/v1/practices/reportReadyFlag",["answerId":"123456"])
+]
+let dailyBytes=try JSONSerialization.data(withJSONObject:["log":["entries":dailyEntries+dailyEntries]])
+var daily=Extraction()
+let dailyAdded=try daily.add(dailyBytes)
+precondition(dailyAdded && daily.cards.count==1 && daily.matchedCount==2 && daily.wrongCount==1)
+let dailyItems=(daily.export(wrongOnly:false)["practices"] as! [Obj])[0]["items"] as! [Obj]
+precondition(dailyItems[0]["myAnswerLabel"] as? String=="A")
+precondition(dailyItems[1]["standardAnswer"] as? [[String]] == [["示例"]])
+precondition(dailyItems[1]["correctStatus"] as? Int==0 && dailyItems[1]["mySubAnswers"] != nil)
+let dailyRepeat=try daily.add(dailyBytes)
+precondition(!dailyRepeat)
+var replay=daily
+replay.cards=[:]
+replay.fingerprints=Set(replay.fingerprints.filter{!$0.hasPrefix("parser11:")})
+let repaired=try replay.add(dailyBytes)
+precondition(repaired && replay.cards.count==1 && replay.files==1)
+let replayAgain=try replay.add(dailyBytes)
+precondition(!replayAgain)
+print("PASS daily test endpoint, fill blanks, duplicate replay and unanswered status")

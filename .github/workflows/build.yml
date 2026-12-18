@@ -22,7 +22,7 @@ jobs:
         run: |
           p=build/Build/Products/Release-iphoneos/HuatuStudy.app/Info.plist
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$p")" = "1.0.0"
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$p")" = "10"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$p")" = "11"
       - name: Package unsigned IPA
         run: |
           mkdir -p Payload

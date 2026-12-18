@@ -84,17 +84,17 @@ extension Extraction {
         for id in ids {guard let c=cards[id] else{continue}
             if c["summaryOnly"] as? Bool==true{q["仅汇总题量（无逐题记录）",default:0]+=Self.cardTotal(c);continue}
             let ids=c["questions"] as? [String] ?? [];if let r=c["right"] as? Int,let w=c["wrong"] as? Int,let u=c["unanswered"] as? Int,r+w+u != ids.count{q["答题卡计数不一致",default:0]+=1}
-            let standards=Set((c["standardAnswers"] as? [Obj] ?? []).compactMap{Self.present($0["answerList"] ?? NSNull()) ? Self.id($0["questionId"]):nil})
+            let standards=Set((c["standardAnswers"] as? [Obj] ?? []).compactMap{Self.present($0["answerList"] ?? $0["answers"] ?? NSNull()) ? Self.id($0["questionId"]):nil})
             for (i,k) in (c["questions"] as? [String] ?? []).enumerated(){
                 if Self.at(c["corrects"],i)==nil{q["判分缺失",default:0]+=1}
                 guard let item=questions[k] else{q["题目详情缺失",default:0]+=1;if Self.at(c["corrects"],i) as? Int==2{q["错题详情缺失",default:0]+=1};if !standards.contains(k){q["答案缺失",default:0]+=1};continue}
                 if !Self.present(item["stem"] ?? NSNull()){q["题干缺失",default:0]+=1}
-                if !Self.present(item["choices"] ?? NSNull()){q["选项缺失",default:0]+=1}
+                if item["answers"] == nil && !Self.present(item["choices"] ?? NSNull()){q["选项缺失",default:0]+=1}
                 if !Self.present(item["analysis"] ?? NSNull()){q["解析缺失",default:0]+=1}
                 if !Self.present(item["pointsName"] ?? NSNull()){q["知识点缺失",default:0]+=1}
                 let standard=(c["standardAnswers"] as? [Obj] ?? []).first{Self.id($0["questionId"])==k}?["answerList"] ?? item["answerList"] ?? item["answer"]
                 if let mine=Self.answerCode(Self.at(c["answers"],i)),let expected=Self.answerCode(standard),let status=Self.at(c["corrects"],i) as? Int,((status==1 && mine != expected)||(status==2 && mine==expected)){q["判分与答案疑似冲突",default:0]+=1}
-                if !standards.contains(k) && !Self.present(item["answerList"] ?? item["answer"] ?? NSNull()){q["答案缺失",default:0]+=1}
+                if !standards.contains(k) && !Self.present(item["answerList"] ?? item["answers"] ?? item["answer"] ?? NSNull()){q["答案缺失",default:0]+=1}
                 for u in Self.imageURLs(item){let key=Self.imageKey(u);if imageBase64(key)==nil{missingImages.insert(key)}}
             }
         }
