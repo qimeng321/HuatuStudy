@@ -6,7 +6,7 @@ settings:
   base:
     SWIFT_VERSION: '5.0'
     MARKETING_VERSION: '1.0.0'
-    CURRENT_PROJECT_VERSION: '14'
+    CURRENT_PROJECT_VERSION: '15'
 targets:
   HuatuStudy:
     type: application
@@ -16,6 +16,7 @@ targets:
       - sdk: libz.tbd
     sources:
       - path: App
+      - path: AppAssets.xcassets
       - path: Resources
         buildPhase: resources
     info:
@@ -41,5 +42,6 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.qimeng321.huatustudy
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: '1,2'
         CODE_SIGNING_ALLOWED: NO

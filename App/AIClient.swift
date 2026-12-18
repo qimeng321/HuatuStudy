@@ -133,6 +133,7 @@ enum AIClient{
 struct AIQuestion:Identifiable{
     let id:String
     let paper:String
+    var studyDate:String=""
     let number:Int
     let status:Int
     let item:Obj
@@ -158,7 +159,7 @@ struct AIQuestion:Identifiable{
                 }
                 let number=item["number"] as? Int ?? 0
                 let allowed=Extraction.pick(item,["number","questionId","myAnswer","myAnswerLabel","standardAnswer","standardAnswerLabel","mySubAnswers","subCorrects","correctStatus","seconds","question"])
-                rows.append(AIQuestion(id:Extraction.value(p["id"])+":"+String(number),paper:Extraction.value(p["name"]),number:number,status:status,item:allowed,images:images,imageCount:refs.count))
+                rows.append(AIQuestion(id:Extraction.value(p["id"])+":"+String(number),paper:Extraction.value(p["name"]),studyDate:model.dayFor(model.cards[Extraction.value(p["id"])] ?? p),number:number,status:status,item:allowed,images:images,imageCount:refs.count))
             }
         }
         return rows.sorted{a,b in if a.status != b.status{return a.status>b.status};if a.paper != b.paper{return a.paper<b.paper};if a.number != b.number{return a.number<b.number};return a.id<b.id}

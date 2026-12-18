@@ -206,3 +206,28 @@ precondition(aiRows.count==1 && aiRows[0].status==2)
 let aiText=try aiRows[0].userContent("讲题",vision:false)
 precondition(aiText is String)
 print("PASS AI endpoint normalization, dynamic model list, streaming chunks, question scope and unanswered filtering")
+
+
+// History must survive re-opening, preserve per-question isolation and progress,
+// and replace streamed checkpoints rather than duplicate completed turns.
+let historyDir=FileManager.default.temporaryDirectory.appendingPathComponent("huatu-ai-history-"+UUID().uuidString)
+defer{try? FileManager.default.removeItem(at:historyDir)}
+let history=AIHistoryStore(directory:historyDir)
+let historyA=AIHistoryStore.identity(["question","paper-A:15","q15"])
+let historyB=AIHistoryStore.identity(["question","paper-A:16","q16"])
+let progressKey=AIHistoryStore.identity(["progress","paper-A"])
+let userTurn=AIHistoryTurn(role:"user",text:"讲题",provider:"DeepSeek",model:"fixture")
+var reply=AIHistoryTurn(role:"assistant",text:"正在",provider:"DeepSeek",model:"fixture",partial:true)
+var threadA=AIHistoryThread(id:historyA,title:"第15题",dateLabel:"2026-12-13",turns:[userTurn,reply])
+try history.update(threadA,progressKey:progressKey,questionID:historyA)
+try history.update(AIHistoryThread(id:historyB,title:"第16题",dateLabel:"2026-12-13",turns:[userTurn]),progressKey:progressKey,questionID:historyB)
+reply.text="完整解析";reply.partial=false;threadA.turns=[userTurn,reply]
+try history.update(threadA)
+let reopenedHistory=try AIHistoryStore(directory:historyDir).load()
+precondition(reopenedHistory.threads[historyA]?.turns.count==2 && reopenedHistory.threads[historyA]?.turns.last?.text=="完整解析")
+precondition(reopenedHistory.threads[historyB]?.turns.count==1 && reopenedHistory.progress[progressKey]==historyB)
+precondition(reopenedHistory.threads[historyA]?.turns.last?.model=="fixture")
+let badHistory=Data("invalid json".utf8);try badHistory.write(to:history.file)
+do{try history.update(threadA);preconditionFailure("must not overwrite corrupt history")}catch{}
+let protectedHistory=try Data(contentsOf:history.file);precondition(protectedHistory==badHistory)
+print("PASS persistent isolated AI history, resume progress, checkpoint replacement and corruption protection")

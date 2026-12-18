@@ -8,6 +8,7 @@ struct SimpleHome:View{
     @State private var calendar=false
     @State private var configuring=false
     @State private var reviewing=false
+    @State private var historyOpen=false
     @State private var pendingAI=false
     @State private var configurationRevision=0
     var days:Set<String>{Set(vm.model.cards.values.map{vm.model.dayFor($0)})}
@@ -24,6 +25,7 @@ struct SimpleHome:View{
     var cached:Int{refs.filter{vm.model.imageBase64($0.key) != nil}.count}
     var profile:AIProfile{_ = configurationRevision;return AIProfile.load(provider)}
     var configured:Bool{!profile.model.isEmpty && !AIKeychain.load(provider).isEmpty}
+    var summaryTitle:String{"\(scope.label) · \(ids.count) 套 · \(stats.total) 题 · 错 \(stats.wrong)"}
     var summary:String{
         let a=vm.model.analytics(ids)
         let clean=Extraction.redactExport(a)
@@ -36,7 +38,7 @@ struct SimpleHome:View{
                 HStack{
                     VStack(alignment:.leading,spacing:4){Text("学情助手").font(.system(size:30,weight:.bold));Text("专注学习，告别重复整理。").font(.caption).foregroundStyle(.secondary)}
                     Spacer()
-                    Image(systemName:"graduationcap.fill").font(.title2).foregroundStyle(accent).frame(width:44,height:44).background(accent.opacity(0.11),in:RoundedRectangle(cornerRadius:15))
+                    Button{historyOpen=true}label:{Image(systemName:"clock.arrow.circlepath").font(.title2).foregroundStyle(accent).frame(width:44,height:44).background(accent.opacity(0.11),in:RoundedRectangle(cornerRadius:15))}.accessibilityLabel("AI历史记录")
                 }
                 VStack(alignment:.leading,spacing:12){
                     HStack{
@@ -79,12 +81,13 @@ struct SimpleHome:View{
                     if !vm.busy && !vm.message.isEmpty && vm.reviewFile==nil{Text(vm.message).font(.caption2).foregroundStyle(.secondary)}
                     if vm.storageFailed{Text("本地存储异常，原数据已保护，请勿卸载。").font(.caption).foregroundStyle(.orange)}
                 }
-                HStack{Text("V1.0.0 · B14").font(.caption2).foregroundStyle(.secondary);Spacer();if vm.undo != nil{Button("撤销导入"){vm.undoImport();vm.reviewFile=nil;chosen=nil}.font(.caption).disabled(vm.busy)}}
+                HStack{Text("V1.0.0 · B15").font(.caption2).foregroundStyle(.secondary);Spacer();if vm.undo != nil{Button("撤销导入"){vm.undoImport();vm.reviewFile=nil;chosen=nil}.font(.caption).disabled(vm.busy)}}
             }.padding(18).frame(maxWidth:560).frame(maxWidth:.infinity)
         }.background(tintBackground)
         .sheet(isPresented:$calendar){ReviewCalendar(days:days,selection:scope){s in chosen=s;vm.reviewFile=nil;vm.imageFailures=[:]}}
         .sheet(isPresented:$configuring){AIConfigSheet(provider:provider){configurationRevision+=1}}
-        .sheet(isPresented:$reviewing){AIReviewSheet(provider:provider,profile:profile,questions:AIQuestion.rows(vm.model,ids:ids),summary:summary)}
+        .fullScreenCover(isPresented:$reviewing){AIReviewSheet(provider:provider,profile:profile,questions:AIQuestion.rows(vm.model,ids:ids),summary:summary,summaryTitle:summaryTitle,scopeID:AIHistoryStore.identity(ids.sorted()),dateLabel:scope.label)}
+        .sheet(isPresented:$historyOpen){AIHistoryBrowser(onSelect:nil)}
         .onChange(of:vm.busy){_,busy in if !busy && pendingAI{pendingAI=false;if vm.progress==1 && vm.error.isEmpty{reviewing=true}}}
         .onChange(of:vm.model.sequence){_,_ in if vm.operation != "图片补全" && vm.operation != "复习包"{chosen=nil;vm.reviewFile=nil}}
     }
