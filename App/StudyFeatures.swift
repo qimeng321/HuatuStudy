@@ -242,3 +242,30 @@ extension Extraction {
         return Self.redactExport(out) as? String ?? out
     }
 }
+
+
+extension Extraction {
+    // Validate structural invariants without treating legitimately missing fields as corruption.
+    func validateStructure()throws{
+        guard files>=0,entries>=0,sequence>=0,questions.count<=250000,cards.count+trash.count<=50000,images.count<=100000 else{throw Failure.invalid}
+        guard Set(cards.keys).isDisjoint(with:trash.keys) else{throw Failure.invalid}
+        for (key,c) in cards.merging(trash){a,_ in a}{
+            guard let ids=c["questions"] as? [String],ids.count<=20000,!key.isEmpty,ids.allSatisfy({!$0.isEmpty}) else{throw Failure.invalid}
+            for field in ["answers","corrects","times"]{if let value=c[field],!(value is NSNull),!(value is [Any]){throw Failure.invalid}}
+        }
+        for (key,v) in images{
+            if v.hasPrefix("@"){let target=String(v.dropFirst());guard target != key,let raw=images[target],!raw.hasPrefix("@") else{throw Failure.invalid}}
+        }
+    }
+    func analytics(_ ids:Set<String>)->Obj{
+        let s=stats(ids),a=advanced(ids)
+        var knownRight=0,knownWrong=0,unknown=0
+        var unique=Set<String>()
+        for id in ids{guard let c=cards[id] else{continue};for (i,q) in (c["questions"] as? [String] ?? []).enumerated(){unique.insert(q);switch Self.at(c["corrects"],i) as? Int{case 1:knownRight+=1;case 2:knownWrong+=1;default:unknown+=1}}}
+        let knowledge=knowledgeStats(ids).map{["name":$0.0,"total":$0.1,"right":$0.2] as Obj}
+        var result:Obj=["questionCount":s.total,"uniqueQuestionCount":unique.count,"knownCorrect":knownRight,"knownWrong":knownWrong,"otherOrUnknown":unknown,"reportedRight":s.right,"reportedWrong":s.wrong,"recordedSeconds":s.seconds,"timedSamples":a.timed,"repeatedWithKnownOrder":a.repeated,"recovered":a.recovered,"persistent":a.persistent,"knowledge":knowledge]
+        if knownRight+knownWrong>0{result["accuracyAmongKnownGraded"]=Double(knownRight)/Double(knownRight+knownWrong)}
+        if a.timed>0{result["meanSeconds"]=a.mean;result["medianSeconds"]=a.median}
+        return result
+    }
+}

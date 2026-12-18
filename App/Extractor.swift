@@ -62,7 +62,7 @@ struct Extraction {
             let path=u.path
             if Self.imageHost(u.host),let response=e["response"] as? Obj,let status=response["status"] as? Int,(200..<300).contains(status),let content=response["content"] as? Obj,let mime=content["mimeType"] as? String,Self.allowedImage(mime),content["encoding"] as? String=="base64",let raw=content["text"] as? String,raw.count<12_000_000,let decoded=Data(base64Encoded:raw),Self.validImage(decoded),images.values.reduce(0,{$0+$1.utf8.count})+raw.utf8.count<80_000_000 {storeImage(key:Self.imageKey(url),raw:raw,bytes:decoded);continue}
             guard u.host?.lowercased()=="ns.huatu.com" else{continue}
-            guard path=="/q/v4/questions" || path.hasPrefix("/p/tutorship/practice/") || path.hasPrefix("/c/v1/tutorship/report/detail/") || path=="/c/v1/stage/report/list" else{unknownResponses += 1;continue}
+            guard path=="/q/v4/questions" || path.hasPrefix("/p/tutorship/practice/") || path.hasPrefix("/c/v1/tutorship/report/detail/") || path=="/c/v1/stage/report/list" || path=="/c/v1/tutorship/today/report" else{unknownResponses += 1;continue}
             relevant += 1
             guard let response=e["response"] as? Obj,let status=response["status"] as? Int,(200..<300).contains(status) else{rejectedResponses += 1;continue}
             guard let content=response["content"] as? Obj,let str=content["text"] as? String,!str.isEmpty else{missingBodies += 1;continue}
@@ -95,6 +95,12 @@ struct Extraction {
                 track("practice:"+id,old:old,new:merged)
                 if trash[id] != nil {trash[id]=merged} else {cards[id]=merged}
                 if !Self.equal(old,merged){revisions[id]=sequence}
+            } else if path=="/c/v1/tutorship/today/report" {
+                let clean=Self.clean(data) as? Obj ?? [:]
+                if !clean.isEmpty {
+                    let id=Self.id(data["reportId"]) ?? Self.date(data["pushTimeStamp"] ?? data["pushTime"]).map{"daily:"+Self.day($0)} ?? "undated:"+SHA256.hash(data:(try? JSONSerialization.data(withJSONObject:clean,options:.sortedKeys)) ?? Data()).map{String(format:"%02x",$0)}.joined()
+                    let old=reports[id] ?? [:];let merged=old.merging(clean){old,new in Self.present(new) ? new:old};track("report:"+id,old:old,new:merged);if !Self.equal(old,merged){reportRevisions[id]=sequence};reports[id]=merged
+                }else{skipped+=1}
             } else if path.hasPrefix("/c/v1/tutorship/report/detail/") {
                 if let id=path.split(separator:"/").last.map(String.init) {let old=reports[id] ?? [:];let merged=old.merging(Self.clean(data) as? Obj ?? [:]){old,new in Self.present(new) ? new:old};track("report:"+id,old:old,new:merged);if !Self.equal(old,merged){reportRevisions[id]=sequence};reports[id]=merged}
             } else {
@@ -108,7 +114,7 @@ struct Extraction {
     }
     mutating func track(_ key:String,old:Obj,new:Obj){var sources=provenance[key] ?? [:];for (field,value) in new where old[field].map({!Self.equal($0,value)}) ?? true{sources[field]=sequence};provenance[key]=sources}
     static func at(_ a: Any?, _ i: Int) -> Any? {guard let a=a as? [Any], a.indices.contains(i) else{return nil}; return a[i]}
-    static func value(_ a: Any?) -> String {guard let a=a else{return "未捕获"}; if let s=a as? String {return s}; if let a=a as? [Any] {return a.map{value($0)}.joined(separator:", ")};return String(describing:a)}
+    static func value(_ a: Any?) -> String {guard let a=a,!(a is NSNull) else{return "未捕获"}; if let s=a as? String {return s}; if let a=a as? [Any] {return a.map{value($0)}.joined(separator:", ")};return String(describing:a)}
     static func plain(_ s: String) -> String {
         var t=s.replacingOccurrences(of:"<img[^>]*src=[\"']([^\"']+)[\"'][^>]*>",with:"\n图片链接：$1\n",options:[.regularExpression,.caseInsensitive])
         t=t.replacingOccurrences(of:"</?(p|br|div|li)[^>]*>",with:"\n",options:[.regularExpression,.caseInsensitive]); t=t.replacingOccurrences(of:"<[^>]+>",with:"",options:.regularExpression)
@@ -118,17 +124,17 @@ struct Extraction {
         let practices:[Obj]=cards.keys.sorted().filter{cardIDs?.contains($0) ?? true}.compactMap { key in
             guard var c=cards[key] else{return nil}; let ids=c.removeValue(forKey:"questions") as? [String] ?? []; let answers=c.removeValue(forKey:"answers"), corrects=c.removeValue(forKey:"corrects"), times=c.removeValue(forKey:"times"), standards=c.removeValue(forKey:"standardAnswers") as? [Obj] ?? []
             var sm=[String:Any](); for s in standards {if let id=Self.id(s["questionId"]) {sm[id]=s["answerList"]}}
-            c["localMetadata"]=paperMetadata[key];c["questionCount"]=ids.count; c["items"]=ids.enumerated().compactMap { i,id -> Obj? in
+            let originalNumbers=c.removeValue(forKey:"originalQuestionNumbers");c["localMetadata"]=paperMetadata[key];c["questionCount"]=ids.count; c["items"]=ids.enumerated().compactMap { i,id -> Obj? in
                 let status=Self.at(corrects,i) as? Int; if wrongOnly && status != 2 {return nil}
-                var item:Obj=["number":(Self.at(c["originalQuestionNumbers"],i) as? Int ?? i+1),"questionId":id,"questionAvailable":questions[id] != nil]
-                item["myAnswer"]=Self.at(answers,i);item["correctStatus"]=status;item["seconds"]=Self.at(times,i);item["standardAnswer"]=sm[id];item["question"]=questions[id];item["annotation"]=annotations[id];item["fieldSources"]=provenance["question:"+id];return item
+                var item:Obj=["number":(Self.at(originalNumbers,i) as? Int ?? i+1),"questionId":id,"questionAvailable":questions[id] != nil]
+                item["myAnswer"]=Self.at(answers,i);item["myAnswerLabel"]=Self.answerCode(Self.at(answers,i));item["standardAnswerLabel"]=Self.answerCode(sm[id] ?? questions[id]?["answerList"] ?? questions[id]?["answer"]);item["correctStatus"]=status;item["seconds"]=Self.at(times,i);item["standardAnswer"]=sm[id];item["question"]=questions[id];item["annotation"]=annotations[id];item["fieldSources"]=provenance["question:"+id];return item
             };return c
         }
         let selectedCards=cards.filter{cardIDs?.contains($0.key) ?? true}
         let count=selectedCards.values.reduce(0){$0+($1["questions"] as? [String] ?? []).count}
         let matched=selectedCards.values.reduce(0){n,c in n+(c["questions"] as? [String] ?? []).filter{questions[$0] != nil}.count}
         let used=Set(cards.values.flatMap{$0["questions"] as? [String] ?? []})
-        return ["schemaVersion":1,"dataCoverage":"缺失不等于未学习；作答用时不是总学习时长。","reportAnnotations":reportAnnotations,"source":"华图在线个人学习记录（本地HAR）","wrongOnly":wrongOnly,"practices":practices,"dailyReports":reports,"reportHistory":history,"unmatchedQuestions":(wrongOnly || cardIDs != nil) ? [] : questions.keys.sorted().filter{!used.contains($0)}.compactMap{questions[$0]},"summary":["files":files,"entries":entries,"matched":matched,"questionCount":count,"wrongCount":selectedCards.values.reduce(0){$0+($1["wrong"] as? Int ?? 0)},"skippedResponses":skipped,"relevantResponses":relevant,"missingBodies":missingBodies,"rejectedResponses":rejectedResponses]]
+        return ["schemaVersion":1,"dataCoverage":"缺失不等于未学习；作答用时不是总学习时长。","reportAnnotations":reportAnnotations.filter{reports[$0.key] != nil || history[$0.key] != nil},"source":"华图在线个人学习记录（本地HAR）","wrongOnly":wrongOnly,"practices":practices,"dailyReports":reports,"reportHistory":history,"unmatchedQuestions":(wrongOnly || cardIDs != nil) ? [] : questions.keys.sorted().filter{!used.contains($0)}.compactMap{questions[$0]},"summary":["files":files,"entries":entries,"matched":matched,"questionCount":count,"wrongCount":selectedCards.values.reduce(0){$0+($1["wrong"] as? Int ?? 0)},"skippedResponses":skipped,"relevantResponses":relevant,"missingBodies":missingBodies,"rejectedResponses":rejectedResponses]]
     }
     func markdown(wrongOnly: Bool, cardIDs:Set<String>?=nil) -> String {
         let result=export(wrongOnly:wrongOnly,cardIDs:cardIDs);let summary=result["summary"] as? Obj ?? [:];var out="# 华图个性化辅导 · 学习数据\n\n练习 \((result["practices"] as? [Obj] ?? []).count) 套；原始题量 \(Self.value(summary["questionCount"]))；错题 \(Self.value(summary["wrongCount"]))；题目匹配 \(Self.value(summary["matched"]))/\(Self.value(summary["questionCount"]))。\n答案编码保留原始值（单选 1/2/3/4 对应 A/B/C/D）；状态 1 正确、2 错误，其余保留原值。\n\n"

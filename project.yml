@@ -11,6 +11,9 @@ targets:
   HuatuStudy:
     type: application
     platform: iOS
+    dependencies:
+      - sdk: libsqlite3.tbd
+      - sdk: libz.tbd
     sources:
       - path: App
       - path: Resources

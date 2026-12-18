@@ -30,6 +30,7 @@ enum StudyStore {
         m.files=d["files"] as? Int ?? 0;m.entries=d["entries"] as? Int ?? 0;m.skipped=d["skipped"] as? Int ?? 0;m.fingerprints=Set(d["fingerprints"] as? [String] ?? []);m.relevant=d["relevant"] as? Int ?? 0;m.missingBodies=d["missingBodies"] as? Int ?? 0;m.rejectedResponses=d["rejectedResponses"] as? Int ?? 0
         m.images=d["images"] as? [String:String] ?? [:];m.annotations=d["annotations"] as? [String:Obj] ?? [:];m.imports=d["imports"] as? [Obj] ?? [];m.exportsHistory=d["exportsHistory"] as? [Obj] ?? [];m.trash=d["trash"] as? [String:Obj] ?? [:];m.unknownResponses=d["unknownResponses"] as? Int ?? 0;m.conflicts=d["conflicts"] as? [Obj] ?? [];m.revisions=d["revisions"] as? [String:Int] ?? [:];m.exportedRevisions=d["exportedRevisions"] as? [String:Int] ?? [:];m.sequence=d["sequence"] as? Int ?? 0
         m.provenance=d["provenance"] as? [String:[String:Int]] ?? [:];m.paperMetadata=d["paperMetadata"] as? [String:Obj] ?? [:];m.reportAnnotations=d["reportAnnotations"] as? [String:Obj] ?? [:];m.reportRevisions=d["reportRevisions"] as? [String:Int] ?? [:];m.exportedReportRevisions=d["exportedReportRevisions"] as? [String:Int] ?? [:]
+        try m.validateStructure()
         return m
     }
     static func save(_ m:Extraction,undo:Extraction?=nil) throws {

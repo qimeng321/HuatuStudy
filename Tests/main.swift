@@ -62,3 +62,26 @@ let redacted=Extraction.redactExport(secretHTML) as! String
 precondition(!redacted.contains("SECRET_TEST") && redacted.contains("capture-image://"))
 precondition(Extraction.imageHost("pandora-pro.oss-cn-beijing.aliyuncs.com") && !Extraction.imageHost("example.org"))
 print("PASS export URL redaction")
+
+let dbURL=temp.appendingPathExtension("sqlite")
+defer{try? FileManager.default.removeItem(at:dbURL)}
+let db=try StudySQLite(url:dbURL)
+try db.write(StudyStore.encode(copy),undo:StudyStore.encode(restored))
+let persisted=try db.read()
+let persistedUndo=try db.readUndo()
+let dbOK=try db.integrity()
+precondition(persisted != nil && persistedUndo != nil && dbOK)
+let restoredDB=try StudyStore.decode(persisted!)
+precondition(restoredDB.annotations["1"]?["starred"] as? Bool==true)
+let big=temp.appendingPathExtension("large")
+defer{try? FileManager.default.removeItem(at:big)}
+let bigPrefix=Data("{\"padding\":\"".utf8)+Data(repeating:65,count:8_100_000)+Data("\",\"log\":{\"entries\":".utf8)
+let entryBytes=try JSONSerialization.data(withJSONObject:es)
+try (bigPrefix+entryBytes+Data("}}".utf8)).write(to:big)
+let bigResult=try HARStream.add(big,to:Extraction())
+precondition(bigResult.0.matchedCount==1)
+try (bigPrefix+entryBytes).write(to:big)
+do{_=try HARStream.add(big,to:Extraction());fatalError("truncated HAR accepted")}catch{}
+let originalAnalytics=restored.analytics(["9"])
+precondition(originalAnalytics["knownWrong"] as? Int==1)
+print("PASS SQLite isolated round trip, undo, large HAR validation, statistics")

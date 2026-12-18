@@ -6,11 +6,12 @@ final class StudySQLite {
     private var db:OpaquePointer?
     private let transient=unsafeBitCast(-1,to:sqlite3_destructor_type.self)
     enum Failure:Error{case database}
-    init() throws {
-        let url=try StudyStore.location().deletingLastPathComponent().appendingPathComponent("study-v2.sqlite")
+    init(url customURL:URL?=nil) throws {
+        let url:URL
+        if let customURL=customURL{url=customURL}else{url=try StudyStore.location().deletingLastPathComponent().appendingPathComponent("study-v2.sqlite")}
         guard sqlite3_open_v2(url.path,&db,SQLITE_OPEN_CREATE|SQLITE_OPEN_READWRITE|SQLITE_OPEN_FULLMUTEX,nil)==SQLITE_OK else{if let db=db{sqlite3_close(db)};db=nil;throw Failure.database}
         sqlite3_busy_timeout(db,5000)
-        try exec("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, payload BLOB NOT NULL); CREATE TABLE IF NOT EXISTS records (kind TEXT NOT NULL, id TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(kind,id));")
+        try exec("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, payload BLOB NOT NULL); CREATE TABLE IF NOT EXISTS records (kind TEXT NOT NULL, id TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(kind,id));")
     }
     deinit{if let db=db{sqlite3_close(db)}}
     private func exec(_ sql:String)throws{guard sqlite3_exec(db,sql,nil,nil,nil)==SQLITE_OK else{throw Failure.database}}
@@ -41,7 +42,8 @@ final class StudySQLite {
         }catch{try? exec("ROLLBACK");throw error}
     }
     func read()throws->Data?{
-        guard let bytes=try meta("state"),var root=try JSONSerialization.jsonObject(with:bytes) as? Obj else{return nil}
+        guard let bytes=try meta("state") else{return nil}
+        guard var root=try JSONSerialization.jsonObject(with:bytes) as? Obj else{throw Failure.database}
         var groups=[String:Obj]();for g in Self.groups{groups[g]=[:]}
         let st=try statement("SELECT kind,id,payload FROM records");defer{sqlite3_finalize(st)}
         while true{let code=sqlite3_step(st);if code==SQLITE_DONE{break};guard code==SQLITE_ROW,let k=sqlite3_column_text(st,0),let i=sqlite3_column_text(st,1) else{throw Failure.database}
