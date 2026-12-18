@@ -147,9 +147,26 @@ let dailyRepeat=try daily.add(dailyBytes)
 precondition(!dailyRepeat)
 var replay=daily
 replay.cards=[:]
-replay.fingerprints=Set(replay.fingerprints.filter{!$0.hasPrefix("parser11:")})
+replay.fingerprints=Set(replay.fingerprints.filter{!$0.hasPrefix("parser12:")})
 let repaired=try replay.add(dailyBytes)
 precondition(repaired && replay.cards.count==1 && replay.files==1)
 let replayAgain=try replay.add(dailyBytes)
 precondition(!replayAgain)
 print("PASS daily test endpoint, fill blanks, duplicate replay and unanswered status")
+
+
+// Endpoint-independent regression: arbitrary URL paths and nested wrappers.
+let movedEntries=try [
+    entry("/future/v99/content",["payload":["nested":["questions":[["questionId":501,"stem":"内容识别","choices":["甲","乙"],"answerList":["1"]]]]]]),
+    entry("/future/v99/result",["payload":["attempt":["answerCardId":"future-attempt","paper":["questions":[501]],"answers":["2"],"corrects":[2],"name":"新接口"]]]),
+    entry("/future/v99/irrelevant",["id":"not-a-question","name":"无关数据","answers":["1"],"questions":[501]]),
+    entry("/future/v99/paper-only",["id":"not-an-attempt","paper":["questions":[501]],"name":"试卷元数据"])
+]
+var moved=Extraction()
+let movedBytes=try JSONSerialization.data(withJSONObject:["log":["entries":movedEntries]])
+let movedAdded=try moved.add(movedBytes)
+precondition(movedAdded && moved.cards.count==1 && moved.questions.count==1 && moved.matchedCount==1 && moved.wrongCount==1)
+precondition(moved.cards["future-attempt"] != nil && moved.unknownResponses==2)
+let movedDuplicate=try moved.add(movedBytes)
+precondition(!movedDuplicate)
+print("PASS content-based recognition, changed endpoint paths, nested wrappers and false-positive rejection")

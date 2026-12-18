@@ -45,7 +45,7 @@ struct Extraction {
         let id=path.dropFirst(prefix.count)
         return !id.isEmpty && id.utf8.allSatisfy{(48...57).contains($0)}
     }
-    static func replayKey(_ digest:String)->String{"parser11:"+digest}
+    static func replayKey(_ digest:String)->String{"parser12:"+digest}
     @discardableResult mutating func add(_ bytes: Data) throws -> Bool {
         guard bytes.count <= 100_000_000 else {throw Failure.tooLarge}
         let cleanBytes=bytes.starts(with:[0xEF,0xBB,0xBF]) ? Data(bytes.dropFirst(3)):bytes
@@ -71,41 +71,24 @@ struct Extraction {
             guard let req=e["request"] as? Obj,let url=req["url"] as? String,let u=URL(string:url),u.scheme=="https" else{continue}
             let path=u.path
             if Self.imageHost(u.host),let response=e["response"] as? Obj,let status=response["status"] as? Int,(200..<300).contains(status),let content=response["content"] as? Obj,let mime=content["mimeType"] as? String,Self.allowedImage(mime),content["encoding"] as? String=="base64",let raw=content["text"] as? String,raw.count<12_000_000,let decoded=Data(base64Encoded:raw),Self.validImage(decoded),images.values.reduce(0,{$0+$1.utf8.count})+raw.utf8.count<80_000_000 {storeImage(key:Self.imageKey(url),raw:raw,bytes:decoded);continue}
-            guard u.host?.lowercased()=="ns.huatu.com" else{continue}
-            guard path=="/q/v4/questions" || Self.practicePath(path) || path.hasPrefix("/c/v1/tutorship/report/detail/") || path=="/c/v1/stage/report/list" || path=="/c/v1/tutorship/today/report" else{unknownResponses += 1;continue}
-            relevant += 1
-            guard let response=e["response"] as? Obj,let status=response["status"] as? Int,(200..<300).contains(status) else{rejectedResponses += 1;continue}
-            guard let content=response["content"] as? Obj,let str=content["text"] as? String,!str.isEmpty else{missingBodies += 1;continue}
+            guard let host=u.host?.lowercased(),host=="huatu.com" || host.hasSuffix(".huatu.com") else{continue}
+            let reportPath=path=="/c/v1/tutorship/today/report" || path.hasPrefix("/c/v1/tutorship/report/detail/") || path=="/c/v1/stage/report/list"
+            let known=path=="/q/v4/questions" || Self.practicePath(path) || reportPath
+            guard let response=e["response"] as? Obj,let status=response["status"] as? Int,(200..<300).contains(status) else{if known{relevant+=1;rejectedResponses+=1};continue}
+            guard let content=response["content"] as? Obj,let str=content["text"] as? String,!str.isEmpty else{if known{relevant+=1;missingBodies+=1};continue}
             let bytes=content["encoding"] as? String == "base64" ? Data(base64Encoded:str, options:.ignoreUnknownCharacters) : Data(str.utf8)
-            guard let bytes=bytes, let root=(try? JSONSerialization.jsonObject(with:bytes)) as? Obj, let data=root["data"] as? Obj else {skipped += 1; continue}
-            if path=="/q/v4/questions" {
-                func collect(_ list: [Obj], material: Any? = nil) {
-                    for q in list {
-                        if let key=Self.id(q["id"]) {
-                            var item=Self.pick(q,["stem","choices","answer","answerList","answers","blankNum","blankIndexList","answerSortFlag","unSortBlanks","analysis","referAnalysis","solvingIdea","pointsName","difficult","difficultyScore","year","from","type","material","materials"])
-                            if let m=material, item["material"] == nil {item["material"]=m}
-                            item["id"]=key
-                            let old=questions[key] ?? [:]
-                            for field in ["answer","answerList","analysis"] {if let a=old[field],let b=item[field],Self.present(b),!Self.equal(a,b),conflicts.count<1000 {conflicts.append(["questionId":key,"field":field,"previous":a,"incoming":b,"import":sequence])}}
-                            let merged=old.merging(item.filter{Self.present($0.value)}){_,new in new}
-                            track("question:"+key,old:old,new:merged)
-                            if !Self.equal(old,merged){questions[key]=merged;for (cid,c) in cards where (c["questions"] as? [String] ?? []).contains(key){revisions[cid]=sequence}}
-                        }
-                        if let children=q["childrens"] as? [Obj] {collect(children,material:q["material"] ?? q["stem"] ?? material)}
-                    }
-                }
-                collect(data["singleQuestions"] as? [Obj] ?? []); collect(data["compositeQuestions"] as? [Obj] ?? [])
-            } else if Self.practicePath(path) {
-                guard let paper=data["paper"] as? Obj, let raw=paper["questions"] as? [Any], let id=Self.id(data["idStr"]) ?? path.split(separator:"/").last.map(String.init) else {skipped += 1; continue}
-                let ids=raw.compactMap(Self.id); guard ids.count==raw.count else {skipped += 1; continue}
-                var card=Self.pick(data,["name","score","createTime","expendTime","answers","corrects","times","subAnswers","subCorrects","subScores","standardAnswers"])
-                card["sourceType"]=path.hasPrefix("/p/v1/practices/") ? "每日测试卷":"个性化辅导"; card["id"]=id; card["questions"]=ids; card["right"]=data["rcount"]; card["wrong"]=data["wcount"]; card["unanswered"]=data["ucount"]; card["points"]=Self.clean(data["points"] ?? [])
-                let old=cards[id] ?? trash[id] ?? [:]
-                let merged=old.merging(card.filter{Self.present($0.value)}){_,new in new}
-                track("practice:"+id,old:old,new:merged)
-                if trash[id] != nil {trash[id]=merged} else {cards[id]=merged}
-                if !Self.equal(old,merged){revisions[id]=sequence}
-            } else if path=="/c/v1/tutorship/today/report" {
+            guard let bytes=bytes,bytes.count<=32_000_000,let root=try? JSONSerialization.jsonObject(with:bytes) else{if known{relevant+=1;skipped+=1};continue}
+            // The URL path is diagnostic only for questions and answer cards.
+            // Recognize payloads recursively, with strict field combinations.
+            let body=(root as? Obj)?["data"] ?? root
+            let recognized=recognizeStudyContent(body,path:path)
+            if known || recognized{relevant+=1}else{unknownResponses+=1}
+            if !reportPath{
+                if known && !recognized{skipped+=1}
+                continue
+            }
+            guard let data=body as? Obj else{skipped+=1;continue}
+            if path=="/c/v1/tutorship/today/report" {
                 let clean=Self.clean(data) as? Obj ?? [:]
                 if !clean.isEmpty {
                     let id=Self.id(data["reportId"]) ?? Self.date(data["pushTimeStamp"] ?? data["pushTime"]).map{"daily:"+Self.day($0)} ?? "undated:"+SHA256.hash(data:(try? JSONSerialization.data(withJSONObject:clean,options:.sortedKeys)) ?? Data()).map{String(format:"%02x",$0)}.joined()
@@ -117,6 +100,82 @@ struct Extraction {
                 for r in data["list"] as? [Obj] ?? [] {if let id=Self.id(r["reportId"]) {let old=history[id] ?? [:];let merged=old.merging(Self.clean(r) as? Obj ?? [:]){old,new in Self.present(new) ? new:old};track("history:"+id,old:old,new:merged);history[id]=merged}}
             }
         }
+    }
+    // Recognize known field shapes even when an endpoint or JSON wrapper changes.
+    // Never persist unknown objects, request headers, account fields or raw bodies.
+    mutating func recognizeStudyContent(_ body:Any,path:String)->Bool{
+        var found=false
+        var budget=100_000
+        var stack:[(Any,Int,Any?)]=[(body,0,nil)]
+        let childKeys=Set(["childrens","children","subQuestions"])
+        while let (node,depth,material)=stack.popLast(){
+            guard budget>0 else{break};budget-=1
+            guard depth<=24 else{continue}
+            if let list=node as? [Any]{
+                for item in list.reversed() where item is Obj || item is [Any]{
+                    if stack.count>=100_000{break}
+                    stack.append((item,depth+1,material))
+                }
+                continue
+            }
+            guard let obj=node as? Obj else{continue}
+            if let key=Self.id(obj["id"] ?? obj["questionId"]),
+               let stem=obj["stem"] as? String,!stem.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+               (obj["choices"] is [Any] || obj["answers"] is [Any] || obj["answerList"] is [Any] || Self.present(obj["answer"] ?? NSNull()) || childKeys.contains(where:{obj[$0] is [Any]}) || (Self.present(obj["analysis"] ?? NSNull()) && obj["type"] != nil)){
+                var item=Self.pick(obj,["stem","choices","answer","answerList","answers","blankNum","blankIndexList","answerSortFlag","unSortBlanks","analysis","referAnalysis","solvingIdea","pointsName","difficult","difficultyScore","year","from","type","material","materials"])
+                if let m=material,item["material"]==nil{item["material"]=m}
+                item["id"]=key
+                let old=questions[key] ?? [:]
+                for field in ["answer","answerList","answers","analysis"]{if let a=old[field],let b=item[field],Self.present(b),!Self.equal(a,b),conflicts.count<1000{conflicts.append(["questionId":key,"field":field,"previous":a,"incoming":b,"import":sequence])}}
+                let merged=old.merging(item.filter{Self.present($0.value)}){_,new in new}
+                track("question:"+key,old:old,new:merged)
+                if !Self.equal(old,merged){questions[key]=merged;for (cid,c) in cards where (c["questions"] as? [String] ?? []).contains(key){revisions[cid]=sequence}}
+                found=true
+            }
+            // A paper by itself is not an attempt. Require its question order,
+            // an aligned answer or grading array, and a stable attempt identifier.
+            let paper=obj["paper"] as? Obj
+            if let raw=paper?["questions"] as? [Any] ?? obj["questions"] as? [Any],
+               !raw.isEmpty,raw.count<=20_000,
+               let id=Self.id(obj["idStr"] ?? obj["answerCardId"] ?? obj["practiceId"] ?? obj["id"]) ?? (Self.practicePath(path) ? path.split(separator:"/").last.map(String.init):nil){
+                let ids=raw.compactMap{v -> String? in
+                    if let q=v as? Obj{return Self.id(q["questionId"] ?? q["id"])}
+                    return Self.id(v)
+                }
+                let answers=obj["answers"] as? [Any]
+                let corrects=obj["corrects"] as? [Any]
+                let gradingAligned=corrects?.count==raw.count
+                let answersAligned=answers?.count==raw.count
+                let hasGradeEvidence=gradingAligned || obj["rcount"] != nil || obj["wcount"] != nil
+                if ids.count==raw.count && ((paper != nil && (gradingAligned || answersAligned)) || (gradingAligned && answersAligned)) && hasGradeEvidence{
+                    var card=Self.pick(obj,["name","score","createTime","expendTime","answers","corrects","times","subAnswers","subCorrects","subScores","standardAnswers"])
+                    if !Self.present(card["name"] ?? NSNull()),let name=paper?["name"]{card["name"]=name}
+                    if card["createTime"]==nil{card["createTime"]=obj["cardCreateTime"]}
+                    if path.hasPrefix("/p/v1/practices/"){card["sourceType"]="每日测试卷"}
+                    else if path.hasPrefix("/p/tutorship/practice/"){card["sourceType"]="个性化辅导"}
+                    else if cards[id]?["sourceType"]==nil && trash[id]?["sourceType"]==nil{card["sourceType"]="内容识别"}
+                    card["id"]=id;card["questions"]=ids;card["right"]=obj["rcount"];card["wrong"]=obj["wcount"];card["unanswered"]=obj["ucount"]
+                    if let statuses=corrects,gradingAligned,statuses.allSatisfy({v in guard let n=v as? Int else{return false};return [0,1,2].contains(n)}){
+                        if card["right"]==nil{card["right"]=statuses.filter{($0 as? Int)==1}.count}
+                        if card["wrong"]==nil{card["wrong"]=statuses.filter{($0 as? Int)==2}.count}
+                        if card["unanswered"]==nil{card["unanswered"]=statuses.filter{($0 as? Int)==0}.count}
+                    }
+                    card["points"]=Self.clean(obj["points"] ?? [])
+                    let old=cards[id] ?? trash[id] ?? [:]
+                    let merged=old.merging(card.filter{Self.present($0.value)}){_,new in new}
+                    track("practice:"+id,old:old,new:merged)
+                    if trash[id] != nil{trash[id]=merged}else{cards[id]=merged}
+                    if !Self.equal(old,merged){revisions[id]=sequence}
+                    found=true
+                }
+            }
+            for (key,value) in obj.sorted(by:{$0.key<$1.key}) where value is Obj || value is [Any]{
+                if stack.count>=100_000{break}
+                let inherited=childKeys.contains(key) ? (obj["material"] ?? obj["stem"] ?? material):nil
+                stack.append((value,depth+1,inherited))
+            }
+        }
+        return found
     }
     mutating func finishImport(beforeCards:Int,beforeQuestions:Int,beforeReports:Int,oldImages:Int,count:Int){
         if images.count != oldImages {for key in cards.keys {revisions[key]=sequence}}

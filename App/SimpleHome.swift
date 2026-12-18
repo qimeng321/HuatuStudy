@@ -22,7 +22,7 @@ struct SimpleHome:View{
                 HStack(alignment:.center){
                     VStack(alignment:.leading,spacing:4){Text("学情助手").font(.largeTitle.bold());Text("试题抓包 · 一键复习").font(.subheadline).foregroundStyle(.secondary)}
                     Spacer()
-                    Text("B11").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                    Text("B12").font(.caption2.monospaced()).foregroundStyle(.secondary)
                 }
                 VStack(alignment:.leading,spacing:18){
                     HStack{
