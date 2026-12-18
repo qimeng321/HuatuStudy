@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
-let accent=Color(red:0.39,green:0.27,blue:0.91)
+let accent=Color(red:0.47,green:0.38,blue:0.79)
 let tintBackground=Color(uiColor:.systemGroupedBackground)
 @main struct HuatuStudyApp:App {var body:some Scene{WindowGroup{ContentView().tint(accent)}}}
 

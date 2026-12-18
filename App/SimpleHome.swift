@@ -1,80 +1,99 @@
 import SwiftUI
 
-// A single daily workflow, with advanced tools behind Settings.
 struct SimpleHome:View{
     @ObservedObject var vm:StudyVM
     let pick:()->Void
-    @State private var chosen=""
-    var days:[String]{Set(vm.model.cards.values.map{vm.model.dayFor($0)}).filter{$0 != "日期未知"}.sorted(by:>)}
+    @State private var chosen:ReviewScope?
+    @State private var provider:AIProvider = .chatGPT
+    @State private var calendar=false
+    @State private var configuring=false
+    @State private var reviewing=false
+    @State private var pendingAI=false
+    @State private var configurationRevision=0
+    var days:Set<String>{Set(vm.model.cards.values.map{vm.model.dayFor($0)})}
     var today:String{Extraction.day(Date())}
-    var day:String{if !chosen.isEmpty{return chosen};return days.contains(today) ? today:days.first ?? (vm.model.cards.isEmpty ? today:"日期未知")}
-    var ids:Set<String>{Set(vm.model.cards.compactMap{key,c in day=="全部" || vm.model.dayFor(c)==day ? key:nil})}
-    var scope:String{day=="全部" ? "全部":day=="日期未知" ? "日期未知":"自定义"}
-    var selectedDate:Date{Extraction.date(day) ?? Date()}
+    var scope:ReviewScope{
+        if let chosen=chosen{return chosen}
+        let d=days.contains(today) ? today:days.filter{$0 != "日期未知"}.sorted().last ?? today
+        return ReviewScope(mode:days==["日期未知"] ? "日期未知":"单日",start:d,end:d)
+    }
+    var ids:Set<String>{Set(vm.model.cards.compactMap{key,c in scope.includes(vm.model.dayFor(c)) ? key:nil})}
     var stats:(total:Int,right:Int,wrong:Int,other:Int,seconds:Int){vm.model.stats(ids)}
     var matched:Int{ids.reduce(0){sum,key in sum+(vm.model.cards[key]?["questions"] as? [String] ?? []).filter{vm.model.questions[$0] != nil}.count}}
     var refs:[ImageCompletion.Reference]{ImageCompletion.references(vm.model,ids:ids)}
     var cached:Int{refs.filter{vm.model.imageBase64($0.key) != nil}.count}
-    var options:[String]{[today]+days.filter{$0 != today}+(vm.model.cards.values.contains{vm.model.dayFor($0)=="日期未知"} ? ["日期未知"]:[])+["全部"]}
+    var profile:AIProfile{_ = configurationRevision;return AIProfile.load(provider)}
+    var configured:Bool{!profile.model.isEmpty && !AIKeychain.load(provider).isEmpty}
+    var summary:String{
+        let a=vm.model.analytics(ids)
+        let clean=Extraction.redactExport(a)
+        let s=(try? JSONSerialization.data(withJSONObject:clean,options:[.sortedKeys])).flatMap{String(data:$0,encoding:.utf8)} ?? ""
+        return "学习日期 \(scope.label)；\(ids.count) 套练习，\(stats.total) 题，正确 \(stats.right)，错误 \(stats.wrong)，其他或未答 \(stats.other)。\n统计：\(String(s.prefix(20000)))"
+    }
     var body:some View{
         ScrollView{
-            VStack(alignment:.leading,spacing:20){
-                HStack(alignment:.center){
-                    VStack(alignment:.leading,spacing:4){Text("学情助手").font(.largeTitle.bold());Text("试题抓包 · 一键复习").font(.subheadline).foregroundStyle(.secondary)}
+            VStack(alignment:.leading,spacing:15){
+                HStack{
+                    VStack(alignment:.leading,spacing:4){Text("学情助手").font(.system(size:30,weight:.bold));Text("专注学习，告别重复整理。").font(.caption).foregroundStyle(.secondary)}
                     Spacer()
-                    Text("B13").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                    Image(systemName:"graduationcap.fill").font(.title2).foregroundStyle(accent).frame(width:44,height:44).background(accent.opacity(0.11),in:RoundedRectangle(cornerRadius:15))
                 }
-                VStack(alignment:.leading,spacing:18){
+                VStack(alignment:.leading,spacing:12){
                     HStack{
-                        Text("学习记录").font(.headline)
+                        VStack(alignment:.leading,spacing:3){Text("学习日期").font(.caption).foregroundStyle(.secondary);Text(scope.label).font(.headline).lineLimit(1).minimumScaleFactor(0.7)}
                         Spacer()
-                        Menu{
-                            ForEach(options,id:\.self){d in Button(d==today ? "今天 · "+d:d){chosen=d;vm.reviewFile=nil;vm.imageFailures=[:]}}
-                        }label:{HStack(spacing:6){Image(systemName:"calendar");Text(day==today ? "今天":day);Image(systemName:"chevron.down").font(.caption2)}.font(.subheadline.bold()).padding(9).background(.white.opacity(0.15),in:Capsule())}.disabled(vm.busy)
+                        Button{calendar=true}label:{Image(systemName:"calendar").font(.title3).frame(width:42,height:42).background(accent.opacity(0.13),in:RoundedRectangle(cornerRadius:13))}.disabled(vm.busy).accessibilityLabel("选择学习日期")
                     }
-                    HStack{
-                        number("题量",String(stats.total))
-                        number("错题",String(stats.wrong))
-                        number("正确率",stats.total==0 ? "—":String(format:"%.0f%%",100*Double(stats.right)/Double(stats.total)))
-                    }
-                    Text("\(ids.count) 套练习 · \(day=="全部" ? "全部日期":day)").font(.caption).foregroundStyle(.white.opacity(0.78))
-                }.padding(22).foregroundStyle(.white).background(LinearGradient(colors:[Color(red:0.31,green:0.25,blue:0.70),Color(red:0.49,green:0.39,blue:0.88)],startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:24)).shadow(color:accent.opacity(0.16),radius:12,y:6)
+                    HStack{number("总题量",String(stats.total));number("错题",String(stats.wrong));number("作答正确率",stats.right+stats.wrong==0 ? "—":String(format:"%.0f%%",100*Double(stats.right)/Double(stats.right+stats.wrong)))}
+                    GeometryReader{g in HStack(spacing:0){Color.green.opacity(0.65).frame(width:g.size.width*CGFloat(stats.right)/CGFloat(max(1,stats.total)));Color.red.opacity(0.60).frame(width:g.size.width*CGFloat(stats.wrong)/CGFloat(max(1,stats.total)));Color.secondary.opacity(0.20)}}.frame(height:6).clipShape(Capsule())
+                    HStack{Text("正确 \(stats.right)").foregroundStyle(.green);Spacer();Text("错误 \(stats.wrong)").foregroundStyle(.red);Spacer();Text("未答/其他 \(stats.other)").foregroundStyle(.secondary)}.font(.caption2)
+                }.padding(17).background(accent.opacity(0.10),in:RoundedRectangle(cornerRadius:23))
                 Button(action:pick){
-                    HStack(spacing:14){Image(systemName:"tray.and.arrow.down.fill").font(.title2).foregroundStyle(accent).frame(width:46,height:46).background(accent.opacity(0.10),in:RoundedRectangle(cornerRadius:14));VStack(alignment:.leading,spacing:4){Text("导入学习记录").font(.headline).foregroundStyle(.primary);Text("选择 Reqable 的 HAR 或 ZIP 文件").font(.caption).foregroundStyle(.secondary)};Spacer();Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)}.padding(15).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:19))
+                    HStack(spacing:12){Image(systemName:"tray.and.arrow.down.fill").font(.title3).foregroundStyle(accent).frame(width:42,height:42).background(accent.opacity(0.10),in:RoundedRectangle(cornerRadius:13));VStack(alignment:.leading,spacing:3){Text("导入学习记录").font(.headline).foregroundStyle(.primary);Text("HAR / ZIP · 自动识别与保存").font(.caption).foregroundStyle(.secondary)};Spacer();Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)}.padding(13).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:18))
                 }.buttonStyle(.plain).disabled(vm.busy)
                 Panel{
-                    HStack{Label("复习包",systemImage:"sparkles").font(.headline);Spacer();Text(matched<stats.total ? "有待补抓":stats.total==0 ? "暂无记录":"题目已匹配").font(.caption).foregroundStyle(matched<stats.total ? .orange:.secondary)}
-                    coverage("题目详情",matched,stats.total)
-                    coverage("已知题图",cached,refs.count)
-                    if stats.total>matched{Text("还有 \(stats.total-matched) 道题缺详情。图片数量仅统计已取得的题目。").font(.caption).foregroundStyle(.orange)}
+                    HStack{Text("复习准备").font(.headline);Spacer();Text(ids.isEmpty ? "暂无记录":matched<stats.total || cached<refs.count ? "待补全":"已匹配").font(.caption).foregroundStyle(matched<stats.total || cached<refs.count ? Color.orange:Color.secondary)}
+                    coverage("题目详情",matched,stats.total,"doc.text")
+                    coverage("已知题图",cached,refs.count,"photo.on.rectangle")
+                    if matched<stats.total{Text("还有 \(stats.total-matched) 道题待补抓，题图仅统计已取得详情。").font(.caption).foregroundStyle(.orange)}
                     if !vm.imageFailures.isEmpty{
-                        DisclosureGroup("\(vm.imageFailures.count) 张图片未补全"){
-                            ForEach(Array(Set(vm.imageFailures.values)).sorted(),id:\.self){reason in
-                                LabeledContent(reason,value:String(vm.imageFailures.values.filter{$0==reason}.count)).font(.caption)
-                            }
-                        }.font(.caption).foregroundStyle(.orange)
+                        DisclosureGroup("\(vm.imageFailures.count) 张题图未补全"){ForEach(Array(Set(vm.imageFailures.values)).sorted(),id:\.self){reason in LabeledContent(reason,value:String(vm.imageFailures.values.filter{$0==reason}.count)).font(.caption)}}.font(.caption).foregroundStyle(.orange)
                     }
-                    if let u=vm.reviewFile{
-                        ShareLink(item:u){Label("分享给 ChatGPT",systemImage:"square.and.arrow.up").font(.headline).frame(maxWidth:.infinity).padding(.vertical,9)}.buttonStyle(.borderedProminent)
-                        Button("重新补图并生成"){generate()}.font(.subheadline).frame(maxWidth:.infinity).disabled(vm.busy)
+                    Divider()
+                    Picker("复习方式",selection:$provider){ForEach(AIProvider.allCases){p in Text(p.rawValue).tag(p)}}.pickerStyle(.segmented).disabled(vm.busy)
+                    if provider != .chatGPT{
+                        HStack{Text(configured ? profile.model:"尚未配置接口").font(.caption).lineLimit(1).foregroundStyle(.secondary);Spacer();Button("配置"){configuring=true}.font(.caption).disabled(vm.busy)}
+                    }
+                    if vm.busy{
+                        ProgressView(value:vm.progress)
+                        Text(vm.message).font(.caption).foregroundStyle(.secondary)
+                        if ["图片补全","导入"].contains(vm.operation){Button("取消",role:.cancel){pendingAI=false;vm.cancel()}.font(.caption)}
+                    }else if provider == .chatGPT,let u=vm.reviewFile{
+                        ShareLink(item:u){Label("分享给 ChatGPT",systemImage:"square.and.arrow.up").font(.headline).frame(maxWidth:.infinity).padding(.vertical,7)}.buttonStyle(.borderedProminent)
+                        Button("重新补图并生成"){generate()}.font(.caption).frame(maxWidth:.infinity)
                     }else{
-                        Button(action:generate){Label("补图并生成复习包",systemImage:"sparkles").font(.headline).frame(maxWidth:.infinity).padding(.vertical,9)}.buttonStyle(.borderedProminent).disabled(vm.busy || ids.isEmpty)
+                        Button{if provider == .chatGPT{generate()}else if !configured{configuring=true}else{pendingAI=true;vm.completeReview(ids:ids,range:scope.range,from:scope.from,to:scope.to,export:false)}}label:{
+                            Label(provider == .chatGPT ? "补图并生成复习包":configured ? "补图并开始复习":"配置 "+provider.rawValue,systemImage:"sparkles").font(.headline).frame(maxWidth:.infinity).padding(.vertical,7)
+                        }.buttonStyle(.borderedProminent).disabled((ids.isEmpty && (provider == .chatGPT || configured)) || vm.storageFailed)
                     }
-                    if vm.busy{ProgressView(value:vm.progress);if ["图片补全","导入"].contains(vm.operation){Button("取消",role:.cancel){vm.cancel()}.font(.caption)}}
-                    if !vm.message.isEmpty{Text(vm.message).font(.caption).foregroundStyle(.secondary)}
+                    if !vm.busy && !vm.message.isEmpty && vm.reviewFile==nil{Text(vm.message).font(.caption2).foregroundStyle(.secondary)}
                     if vm.storageFailed{Text("本地存储异常，原数据已保护，请勿卸载。").font(.caption).foregroundStyle(.orange)}
-                    if matched<stats.total{Text("在华图打开缺失试卷的解析页面，再导入抓包。").font(.caption).foregroundStyle(.secondary)}
                 }
-                HStack{
-                    Text("学习日期可在上方切换").font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    if vm.undo != nil{Button("撤销导入"){vm.undoImport();vm.reviewFile=nil}.font(.subheadline).disabled(vm.busy)}
-                }.padding(.horizontal,4)
-            }.padding(20).frame(maxWidth:560).frame(maxWidth:.infinity)
-        }.background(tintBackground).toolbar(.hidden,for:.navigationBar)
-        .onChange(of:vm.model.sequence){_,_ in if vm.operation != "图片补全" && vm.operation != "复习包"{chosen="";vm.reviewFile=nil}}
+                HStack{Text("V1.0.0 · B14").font(.caption2).foregroundStyle(.secondary);Spacer();if vm.undo != nil{Button("撤销导入"){vm.undoImport();vm.reviewFile=nil;chosen=nil}.font(.caption).disabled(vm.busy)}}
+            }.padding(18).frame(maxWidth:560).frame(maxWidth:.infinity)
+        }.background(tintBackground)
+        .sheet(isPresented:$calendar){ReviewCalendar(days:days,selection:scope){s in chosen=s;vm.reviewFile=nil;vm.imageFailures=[:]}}
+        .sheet(isPresented:$configuring){AIConfigSheet(provider:provider){configurationRevision+=1}}
+        .sheet(isPresented:$reviewing){AIReviewSheet(provider:provider,profile:profile,questions:AIQuestion.rows(vm.model,ids:ids),summary:summary)}
+        .onChange(of:vm.busy){_,busy in if !busy && pendingAI{pendingAI=false;if vm.progress==1 && vm.error.isEmpty{reviewing=true}}}
+        .onChange(of:vm.model.sequence){_,_ in if vm.operation != "图片补全" && vm.operation != "复习包"{chosen=nil;vm.reviewFile=nil}}
     }
-    func generate(){vm.completeReview(ids:ids,range:scope,from:selectedDate,to:selectedDate)}
-    func number(_ label:String,_ value:String)->some View{VStack(alignment:.leading,spacing:6){Text(value).font(.system(size:32,weight:.semibold,design:.rounded)).monospacedDigit();Text(label).font(.caption).foregroundStyle(.white.opacity(0.8))}.frame(maxWidth:.infinity,alignment:.leading)}
-    func coverage(_ title:String,_ count:Int,_ total:Int)->some View{VStack(spacing:5){HStack{Text(title).font(.subheadline);Spacer();Text(total==0 ? "—": "\(count)/\(total)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)};ProgressView(value:Double(count),total:Double(max(1,total))).tint(count==total && total>0 ? .green:accent)}}
+    func generate(){vm.completeReview(ids:ids,range:scope.range,from:scope.from,to:scope.to)}
+    func number(_ label:String,_ value:String)->some View{VStack(alignment:.leading,spacing:4){Text(value).font(.system(size:28,weight:.semibold,design:.rounded)).monospacedDigit();Text(label).font(.caption2).foregroundStyle(.secondary)}.frame(maxWidth:.infinity,alignment:.leading)}
+    func coverage(_ title:String,_ count:Int,_ total:Int,_ icon:String)->some View{
+        HStack(spacing:9){
+            Image(systemName:icon).foregroundStyle(accent).frame(width:32,height:32).background(accent.opacity(0.08),in:RoundedRectangle(cornerRadius:9))
+            VStack(spacing:4){HStack{Text(title).font(.subheadline);Spacer();Text(total==0 ? "—":"\(count)/\(total)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)};ProgressView(value:Double(count),total:Double(max(1,total))).tint(count==total && total>0 ? .green:accent)}
+        }
+    }
 }
