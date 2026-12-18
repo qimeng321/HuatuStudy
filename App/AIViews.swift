@@ -129,7 +129,7 @@ struct AIReviewSheet:View{
                 let result=try await AIClient.chat(profile,key:AIKeychain.load(provider),messages:request){piece in live+=piece}
                 messages.append(Turn(role:"assistant",text:result.0));live="";tokens+=result.1 ?? 0
             }catch is CancellationError{if !live.isEmpty{messages.append(Turn(role:"assistant",text:live+"\n（已停止）"))};live=""}
-            catch{error=error.localizedDescription;if !live.isEmpty{messages.append(Turn(role:"assistant",text:live+"\n（输出中断）"))};live=""}
+            catch{self.error=error.localizedDescription;if !live.isEmpty{messages.append(Turn(role:"assistant",text:live+"\n（输出中断）"))};live=""}
         }
     }
 }
