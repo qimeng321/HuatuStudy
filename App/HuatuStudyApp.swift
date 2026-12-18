@@ -17,6 +17,9 @@ final class ImportCancellation:@unchecked Sendable{
     @Published var busy=false
     @Published var message="选择 Reqable 导出的 HAR 文件"
     @Published var progress=0.0
+    @Published var operation=""
+    @Published var imageFailures:[String:String]=[:]
+    @Published var reviewFile:URL?
     @Published var error=""
     @Published var storageFailed=false
     @Published var shareFiles:[URL]=[]
@@ -28,6 +31,7 @@ final class ImportCancellation:@unchecked Sendable{
     @Published var pendingAISummary=""
     private var loaded=false
     private var cancelled=false
+    private var pendingStatus=""
     private var token=ImportCancellation()
     @Published var exportSnapshot:[String:Int]=[:]
     @Published var exportReportSnapshot:[String:Int]=[:]
@@ -42,10 +46,10 @@ final class ImportCancellation:@unchecked Sendable{
         do{try StudyStore.save(next,undo:undoSnapshot);model=next;Diagnostics.shared.add(.storageSaved,["cards":model.cards.count,"reports":model.reports.count]);return true}
         catch{self.error="保存失败，原记录保留。";Diagnostics.shared.add(.storageFailure,["code":(error as NSError).code]);return false}
     }
-    func cancel(){cancelled=true;token.cancel();message="取消后不保存本批次"}
+    func cancel(){cancelled=true;token.cancel();message="正在取消，本批未提交"}
     func load(_ urls:[URL]){
         restore();guard !busy && pendingImport==nil && pendingAI==nil else{error="已有导入任务，请完成后再导入。";return}
-        busy=true;cancelled=false;token=ImportCancellation();let cancellation=token;progress=0;shareFiles=[];error=""
+        busy=true;operation="导入";cancelled=false;token=ImportCancellation();let cancellation=token;progress=0;shareFiles=[];reviewFile=nil;error=""
         Diagnostics.shared.add(.importSelected,["count":urls.count])
         Task {
             var staged=model;let prior=model;var dup=0;var failures=[String]()
@@ -76,19 +80,22 @@ final class ImportCancellation:@unchecked Sendable{
                 }catch{failures.append("第\(i+1)份：\(error.localizedDescription)")}
                 progress=Double(i+1)/Double(max(1,urls.count))
             }
+            busy=false;operation=""
             if cancelled{message="已取消，本批未保存"}
+            else if staged.files==prior.files{message=failures.isEmpty ? "全部文件已导入过，无新增记录":(dup>0 ? "部分文件已存在，其余未成功导入":"没有成功导入的文件");if !failures.isEmpty{error=message+"\n"+failures.joined(separator:"\n")}}
             else{
                 pendingSummary="新增 \(staged.files-prior.files) 份文件 · 重复 \(dup) 份 · 失败 \(failures.count) 份\n新增试卷 \(staged.cards.count-prior.cards.count) 套 · 题目 \(staged.questions.count-prior.questions.count) 道 · 报告 \(staged.reports.count-prior.reports.count) 份"
+                pendingStatus=failures.isEmpty ? "导入成功":"部分导入成功（\(failures.count)份文件未成功）"
+                if !failures.isEmpty{pendingSummary+="\n"+failures.joined(separator:"\n")}
                 pendingImport=staged;message="导入预览已生成，确认后保存"
             }
-            if !failures.isEmpty{pendingSummary+="\n"+failures.joined(separator:"\n")}
             Diagnostics.shared.add(.importBatch,["added":staged.files-prior.files,"duplicates":dup,"errors":failures.count])
             busy=false
         }
     }
     func confirmImport(){
         guard let next=pendingImport else{return};pendingImport=nil;let previous=model
-        if commit(next,undoSnapshot:previous){undo=previous;message=pendingSummary}
+        if commit(next,undoSnapshot:previous){undo=previous;error="";message=pendingStatus+"\n"+pendingSummary}
     }
     func discardImport(){pendingImport=nil;message="已取消导入，原记录未修改"}
     func confirmAI(){guard let next=pendingAI else{return};pendingAI=nil;if commit(next){undo=nil;message=pendingAISummary}}
@@ -118,10 +125,79 @@ final class ImportCancellation:@unchecked Sendable{
     }
     func directory() throws->URL {let d=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true);try FileManager.default.createDirectory(at:d,withIntermediateDirectories:true);return d}
     func backup(){do{let u=try directory().appendingPathComponent("HuatuStudy-backup.json");try StudyStore.encode(model).write(to:u,options:[.atomic,.completeFileProtectionUnlessOpen]);shareFiles=[u]}catch{self.error="备份生成失败"}}
+    func completeReview(ids:Set<String>,range:String,from:Date=Date(),to:Date=Date(),download:Bool=true,export:Bool=true){
+        guard !busy && pendingImport==nil && pendingAI==nil && !storageFailed else{return}
+        busy=true;operation="图片补全";cancelled=false;token=ImportCancellation();progress=0;error="";reviewFile=nil;imageFailures=[:]
+        let original=model
+        let scoped=original.scoped(ids,range:range,from:from,to:to)
+        let refs=ImageCompletion.references(scoped,ids:ids)
+        let missing=refs.filter{r in
+            guard let raw=scoped.imageBase64(r.key),let d=Data(base64Encoded:raw) else{return true}
+            return !ImageCompletion.checked(d,mime:nil)
+        }
+        Task{
+            defer{busy=false;operation=""}
+            var next=original,added=0
+            let maxBatch=200
+            var failures=[String:String]()
+            if download && !missing.isEmpty{
+                let session=ImageCompletion.session();defer{session.invalidateAndCancel()}
+                let chosen=Array(missing.prefix(maxBatch))
+                for r in missing.dropFirst(maxBatch){failures[r.key]="超出本批200张限制，请再次补图"}
+                next.sequence+=1
+                var stored=next.images.values.reduce(0){$0+$1.utf8.count}
+                for start in stride(from:0,to:chosen.count,by:4){
+                    if cancelled{message="已取消，本批图片未保存";return}
+                    let end=min(start+4,chosen.count)
+                    message="正在补全题图 \(start)/\(chosen.count)"
+                    let results=await ImageCompletion.batch(Array(chosen[start..<end]),session:session)
+                    if cancelled{message="已取消，本批图片未保存";return}
+                    for (ref,result) in results{
+                        switch result{
+                        case .data(let d):
+                            let raw=d.base64EncodedString()
+                            guard stored+raw.utf8.count+100<=ImageCompletion.cacheLimit else{failures[ref.key]="本地图片缓存达到80MB上限";continue}
+                            let before=next.images.values.reduce(0){$0+$1.utf8.count}
+                            next.storeImage(key:ref.key,raw:raw,bytes:d)
+                            stored += next.images.values.reduce(0){$0+$1.utf8.count}-before
+                            added+=1
+                        case .failure(let reason):failures[ref.key]=reason
+                        }
+                    }
+                    progress=Double(end)/Double(max(1,chosen.count))
+                }
+            }
+            imageFailures=failures
+            if cancelled{message="已取消，本批图片未保存";return}
+            if added>0{
+                do{try StudyStore.save(next,undo:undo);model=next}
+                catch{self.error="图片保存失败，原学习记录未修改";return}
+            }
+            let m=model.scoped(ids,range:range,from:from,to:to)
+            let manifest=ImageCompletion.manifest(m,refs:refs,failures:failures)
+            let total=manifest["required"] as? Int ?? 0,available=manifest["available"] as? Int ?? 0
+            let status="题图 \(available)/\(total)；本次补全 \(added) 张"
+            if !export{progress=1;message=status;return}
+            operation="复习包";message="正在生成ChatGPT复习包"
+            do{
+                let output=m.export(wrongOnly:false,cardIDs:ids)
+                var root=output;root["schema"]="huatustudy.review.v2";root["scope"]=range
+                root["imageManifest"]=manifest;root["statistics"]=m.analytics(ids);root["quality"]=m.quality(ids)
+                root["instructions"]="先讲错题，未做跳过，保留原题号。缺图时明确提示，不能凭答案倒推图片。报告题量不等于实际答题卡题量。"
+                let directory=try self.directory()
+                let zip=directory.appendingPathComponent("ChatGPT-复习包.zip")
+                let body="# ChatGPT复习包\n"+status+"\n\n"+m.markdownSafe(m.markdown(wrongOnly:false,cardIDs:ids))
+                var contents=[("study.json",try JSONSerialization.data(withJSONObject:Extraction.redactExport(root),options:[.sortedKeys,.withoutEscapingSlashes])),("image-manifest.json",try JSONSerialization.data(withJSONObject:manifest,options:[.sortedKeys])),("复习说明.md",Data(body.utf8))]
+                for r in refs{if let raw=m.imageBase64(r.key),let d=Data(base64Encoded:raw),ImageCompletion.checked(d,mime:nil){contents.append(("images/"+r.key+"."+ImageCompletion.fileExtension(d),d))}}
+                try ArchiveFiles.write(contents,to:zip)
+                reviewFile=zip;progress=1;message=status+(available<total ? "；缺图已在清单标记，可直接复习完整题目":"；复习包已生成")
+            }catch{self.error="复习包生成失败：\(error.localizedDescription)"}
+        }
+    }
     func makeExport(ids:Set<String>,range:String,from:Date,to:Date,wrong:Bool,mode:String,filter:String="全部",topic:String="",subject:String="全部"){
         guard !busy && pendingImport==nil && pendingAI==nil else{return}
-        shareFiles=[];preview="";exportSnapshot=[:];exportReportSnapshot=[:];busy=true;message="正在生成导出文件"
-        Task { defer{busy=false}
+        shareFiles=[];preview="";exportSnapshot=[:];exportReportSnapshot=[:];busy=true;operation="其他导出";message="正在生成导出文件"
+        Task { defer{busy=false;operation=""}
         do{
             let d=try directory();let m=model.scoped(ids,range:range,from:from,to:to).specialized(ids,filter:filter,topicFilter:topic,subjectFilter:subject)
             var output=m.export(wrongOnly:wrong,cardIDs:ids)
@@ -204,7 +280,7 @@ struct ContentView:View {
                         Button{showLogs=true}label:{Label("软件日志",systemImage:"doc.text.magnifyingglass")}
                         Button{guide=true}label:{Label("使用指南",systemImage:"questionmark.circle")}
                         Picker("外观",selection:$appearance){ForEach(["跟随系统","浅色","深色"],id:\.self){Text($0)}}
-                        LabeledContent("版本",value:"1.0.0 · Build 8")
+                        LabeledContent("版本",value:"1.0.0 · Build 9")
                         Button("检查 GitHub 正式发布版本"){Task{versionCheck=await ReleaseCheck.latest()}}
                         Text(versionCheck).font(.caption)
                         Link("查看发布页面",destination:URL(string:"https://github.com/qimeng321/HuatuStudy/releases")!)

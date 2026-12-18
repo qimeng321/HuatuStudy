@@ -279,3 +279,7 @@ extension Extraction {
         return result
     }
 }
+
+extension Extraction {
+    static func answerDisplay(_ value:Any?)->String{answerCode(value) ?? Self.value(value)}
+}

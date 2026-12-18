@@ -36,9 +36,21 @@ struct Dashboard:View{
                     Text("仅统计已导入且日期可识别的记录").font(.caption2).foregroundStyle(.secondary)
                 }
                 Panel{
+                    Label("与ChatGPT开始复习",systemImage:"sparkles").font(.headline)
+                    let ids=vm.model.selection("今天")
+                    let refs=ImageCompletion.references(vm.model,ids:ids)
+                    let cached=refs.filter{vm.model.imageBase64($0.key) != nil}.count
+                    LabeledContent("今日题图缓存",value:"\(cached)/\(refs.count)")
+                    Text("仅下载学习记录中的允许访问的HTTPS题图，不传输答案或登录信息。").font(.caption).foregroundStyle(.secondary)
+                    Button{vm.completeReview(ids:ids,range:"今天")}label:{Label("补图并生成今日复习包",systemImage:"square.and.arrow.up").frame(maxWidth:.infinity)}.buttonStyle(.borderedProminent).disabled(vm.busy || ids.isEmpty)
+                    Button{go(3)}label:{Text("选择其他日期 / 专项复习")}
+                    if let u=vm.reviewFile{ShareLink(item:u){Label("分享ChatGPT复习包",systemImage:"square.and.arrow.up")}}
+                    if !vm.imageFailures.isEmpty{DisclosureGroup("未补全图片 · \(vm.imageFailures.count)"){ForEach(Array(Set(vm.imageFailures.values)).sorted(),id:\.self){reason in LabeledContent(reason,value:String(vm.imageFailures.values.filter{$0==reason}.count))}}}
+                }
+                Panel{
                     Text("导入状态").font(.headline)
                     Text(vm.message).font(.subheadline)
-                    if vm.busy{ProgressView(value:vm.progress);Button("取消本次导入",role:.destructive){vm.cancel()}}
+                    if vm.busy{ProgressView(value:vm.progress);if ["导入","图片补全"].contains(vm.operation){Button("取消"+vm.operation,role:.destructive){vm.cancel()}}}
                     if vm.undo != nil && !vm.busy{Button("撤销最近导入"){vm.undoImport()}}
                     LabeledContent("累计文件",value:"\(vm.model.files)")
                     LabeledContent("题目匹配",value:"\(vm.model.matchedCount)/\(vm.model.questionCount)")
@@ -142,9 +154,9 @@ struct QuestionView:View{
                 rich(q["stem"] ?? "未捕获")
                 ForEach(Array((q["choices"] as? [String] ?? []).enumerated()),id:\.offset){i,c in HStack(alignment:.top){Text(String(UnicodeScalar(65+min(i,25))!)).bold();rich(c)}}
                 if let i=index{
-                    LabeledContent("我的答案",value:Extraction.value(Extraction.at(card["answers"],i)))
+                    LabeledContent("我的答案",value:Extraction.answerDisplay(Extraction.at(card["answers"],i)))
                     let standard=(card["standardAnswers"] as? [Obj] ?? []).first{Extraction.id($0["questionId"])==id}
-                    LabeledContent("正确答案",value:Extraction.value(standard?["answerList"] ?? q["answerList"] ?? q["answer"]))
+                    LabeledContent("正确答案",value:Extraction.answerDisplay(standard?["answerList"] ?? q["answerList"] ?? q["answer"]))
                     LabeledContent("用时（秒）",value:Extraction.value(Extraction.at(card["times"],i)))
                 }
             }
@@ -160,7 +172,7 @@ struct QuestionView:View{
                 Text("历史作答").font(.headline)
                 ForEach(vm.model.cards.keys.sorted(),id:\.self){cid in if let c=vm.model.cards[cid]{
                     ForEach((c["questions"] as? [String] ?? []).indices.filter{(c["questions"] as? [String] ?? [])[$0]==id},id:\.self){i in
-                        VStack(alignment:.leading){Text(vm.model.dayFor(c)+" · "+Extraction.value(c["name"])).font(.caption);Text("答案 "+Extraction.value(Extraction.at(c["answers"],i))+" · 状态 "+Extraction.value(Extraction.at(c["corrects"],i))).font(.subheadline)}
+                        VStack(alignment:.leading){Text(vm.model.dayFor(c)+" · "+Extraction.value(c["name"])).font(.caption);Text("答案 "+Extraction.answerDisplay(Extraction.at(c["answers"],i))+" · 状态 "+Extraction.value(Extraction.at(c["corrects"],i))).font(.subheadline)}
                     }
                 }}
             }
@@ -252,6 +264,10 @@ struct AIView:View{
                 TextField("知识点关键词（可选）",text:$topicFilter)
                 Toggle("只导出错题",isOn:$wrong)
                 LabeledContent("选择练习",value:"\(ids.count) 套")
+                Button("补图并生成ChatGPT复习包"){vm.completeReview(ids:ids,range:cardID.isEmpty ? scope:"指定练习",from:from,to:to)}.disabled(vm.busy || ids.isEmpty)
+                Button("仅补全所选题图"){vm.completeReview(ids:ids,range:cardID.isEmpty ? scope:"指定练习",from:from,to:to,export:false)}.disabled(vm.busy || ids.isEmpty)
+                if let u=vm.reviewFile{ShareLink(item:u){Label("分享ChatGPT复习包",systemImage:"square.and.arrow.up")}}
+                Text("快捷复习包保留选定试卷全部题目；专项筛选仅用于下方原有导出。").font(.caption).foregroundStyle(.secondary)
                 Button("生成 JSON / MD / PDF / XLSX / CSV / ZIP"){generated=ids;generatedMode=mode;vm.makeExport(ids:ids,range:cardID.isEmpty ? scope:"指定练习",from:from,to:to,wrong:wrong,mode:mode,filter:specialFilter,topic:topicFilter,subject:subjectFilter)}.disabled(vm.busy || !vm.model.hasData)
                 ForEach(vm.shareFiles.filter{!$0.lastPathComponent.contains("backup")},id:\.self){url in ShareLink(item:url){Label("分享 "+url.pathExtension.uppercased(),systemImage:"square.and.arrow.up")}}
                 if !vm.preview.isEmpty{NavigationLink("导出预览"){ScrollView{Text(vm.preview).padding().textSelection(.enabled)}}}

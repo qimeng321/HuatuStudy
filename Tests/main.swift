@@ -94,3 +94,27 @@ let externalBytes=try JSONSerialization.data(withJSONObject:external)
 let imported=try manual.add(externalBytes);let duplicateExternal=try manual.add(externalBytes)
 precondition(imported && !duplicateExternal && manual.cards.count==2 && manual.questions.count==1)
 print("PASS manual summaries and standardized practice import")
+
+precondition(ImageCompletion.allowed(URL(string:"https://tiku.huatu.com/sample.png")!))
+precondition(!ImageCompletion.allowed(URL(string:"https://tiku.huatu.com.example.org/sample.png")!))
+precondition(!ImageCompletion.allowed(URL(string:"http://tiku.huatu.com/sample.png")!))
+precondition(!ImageCompletion.allowed(URL(string:"https://user:secret@tiku.huatu.com/sample.png")!))
+precondition(!ImageCompletion.allowed(URL(string:"https://tiku.huatu.com:8443/sample.png")!))
+precondition(!ImageCompletion.checked(Data("<html>error</html>".utf8),mime:"text/html"))
+precondition(!ImageCompletion.checked(Data([137,80,78,71,13,10,26,10]),mime:"image/png"))
+let validPNG=Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aO9sAAAAASUVORK5CYII=")!
+var photoModel=Extraction()
+let photoURL="https://tiku.huatu.com/sample.png"
+photoModel.cards["sample"]=["questions":["q1","q2"]]
+photoModel.questions["q1"]=["stem":"<img src=\""+photoURL+"\">"]
+photoModel.questions["q2"]=["analysis":"<img src=\""+photoURL+"\">"]
+let refs=ImageCompletion.references(photoModel,ids:["sample"])
+precondition(refs.count==1 && refs[0].questionIDs==["q1","q2"])
+let missingManifest=ImageCompletion.manifest(photoModel,refs:refs)
+precondition(missingManifest["missing"] as? Int==1)
+if ImageCompletion.checked(validPNG,mime:"image/png"){
+    photoModel.storeImage(key:refs[0].key,raw:validPNG.base64EncodedString(),bytes:validPNG)
+    precondition(ImageCompletion.manifest(photoModel,refs:refs)["available"] as? Int==1)
+}
+precondition(Extraction.answerDisplay(2)=="B" && Extraction.answerDisplay([1,3])=="AC")
+print("PASS image host guard, corrupt image rejection, reference deduplication, manifest, answer display")

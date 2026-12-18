@@ -147,7 +147,7 @@ struct Extraction {
                 if let material=q["material"] {out += "材料："+Self.plain(Self.value(material))+"\n"}
                 out += Self.plain(Self.value(q["stem"]))+"\n";for (i,choice) in (q["choices"] as? [String] ?? []).enumerated(){out += "\(i+1). \(Self.plain(choice))\n"}
                 if let a=item["annotation"] as? Obj {out += "个人与AI记录："+Self.value(a)+"\n"}
-                out += "我的答案：\(Self.value(item["myAnswer"]))；标准答案：\(Self.value(item["standardAnswer"] ?? q["answer"]))；状态：\(Self.value(item["correctStatus"]))；用时：\(Self.value(item["seconds"]))秒\n知识点：\(Self.value(q["pointsName"]))\n解析：\(Self.plain(Self.value(q["analysis"])))\n\n"
+                out += "我的答案：\(Self.answerDisplay(item["myAnswer"]))；标准答案：\(Self.answerDisplay(item["standardAnswer"] ?? q["answerList"] ?? q["answer"]))；状态：\(Self.value(item["correctStatus"]))；用时：\(Self.value(item["seconds"]))秒\n知识点：\(Self.value(q["pointsName"]))\n解析：\(Self.plain(Self.value(q["analysis"])))\n\n"
             }
         }
         if let reportData=try? JSONSerialization.data(withJSONObject:reports,options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]),let s=String(data:reportData,encoding:.utf8), !reports.isEmpty {out += "## 每日辅导报告\n\n"+s+"\n"};return out
