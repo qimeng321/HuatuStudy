@@ -283,3 +283,25 @@ extension Extraction {
 extension Extraction {
     static func answerDisplay(_ value:Any?)->String{answerCode(value) ?? Self.value(value)}
 }
+
+
+extension Extraction {
+    func reviewDateLabel(_ ids:Set<String>)->String {
+        let days=Set(ids.compactMap{cards[$0]}.map{dayFor($0)})
+        let known=days.filter{$0 != "日期未知"}.sorted()
+        guard let first=known.first,let last=known.last else{return "学习日期未知-导出"+Self.day(Date())}
+        let period=first==last ? first:first+"至"+last
+        return period+(days.contains("日期未知") ? "-含日期未知":"")
+    }
+    func missingQuestionRows(_ ids:Set<String>)->[Obj]{
+        ids.sorted().flatMap{id -> [Obj] in
+            guard let card=cards[id] else{return []}
+            return (card["questions"] as? [String] ?? []).enumerated().compactMap{i,q in
+                guard questions[q]==nil else{return nil}
+                var row:Obj=["cardId":id,"paper":titleFor(id),"number":i+1,"questionId":q,"date":dayFor(card)]
+                row["correctStatus"]=Self.at(card["corrects"],i)
+                return row
+            }
+        }
+    }
+}

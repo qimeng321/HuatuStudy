@@ -118,3 +118,11 @@ if ImageCompletion.checked(validPNG,mime:"image/png"){
 }
 precondition(Extraction.answerDisplay(2)=="B" && Extraction.answerDisplay([1,3])=="AC")
 print("PASS image host guard, corrupt image rejection, reference deduplication, manifest, answer display")
+
+var dated=Extraction()
+dated.cards["yesterday"]=["name":"测试","questions":["missing"],"corrects":[2],"createTime":"2026-12-17 09:00:00"]
+precondition(dated.reviewDateLabel(["yesterday"])=="2026-12-17")
+precondition(dated.missingQuestionRows(["yesterday"]).count==1)
+dated.cards["today"]=["questions":[String](),"createTime":"2026-12-18 08:00:00"]
+precondition(dated.reviewDateLabel(["yesterday","today"])=="2026-12-17至2026-12-18")
+print("PASS date-based export name and missing-question manifest")

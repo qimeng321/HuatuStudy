@@ -97,7 +97,7 @@ final class ImportCancellation:@unchecked Sendable{
         guard let next=pendingImport else{return};pendingImport=nil;let previous=model
         if commit(next,undoSnapshot:previous){undo=previous;error="";message=pendingStatus+"\n"+pendingSummary}
     }
-    func discardImport(){pendingImport=nil;message="已取消导入，原记录未修改"}
+    func discardImport(){guard pendingImport != nil else{return};pendingImport=nil;message="已取消导入，原记录未修改"}
     func confirmAI(){guard let next=pendingAI else{return};pendingAI=nil;if commit(next){undo=nil;message=pendingAISummary}}
     func savePaper(_ id:String,name:String,tags:String,note:String){var next=model;next.paperMetadata[id]=["name":name,"tags":tags,"note":note];next.sequence+=1;next.revisions[id]=next.sequence;if commit(next){undo=nil}}
     func cleanupImages(){var next=model;let n=next.pruneImages();if commit(next){undo=nil;message="已清理 \(n) 项未关联图片"}}
@@ -176,21 +176,27 @@ final class ImportCancellation:@unchecked Sendable{
             let m=model.scoped(ids,range:range,from:from,to:to)
             let manifest=ImageCompletion.manifest(m,refs:refs,failures:failures)
             let total=manifest["required"] as? Int ?? 0,available=manifest["available"] as? Int ?? 0
-            let status="题图 \(available)/\(total)；本次补全 \(added) 张"
+            let quality=m.quality(ids)
+            let missingDetails=quality["题目详情缺失"] ?? 0
+            let questionCount=m.stats(ids).total
+            let status="题目详情 \(questionCount-missingDetails)/\(questionCount)；已知题图 \(available)/\(total)；本次补全 \(added) 张"
             if !export{progress=1;message=status;return}
             operation="复习包";message="正在生成ChatGPT复习包"
             do{
                 let output=m.export(wrongOnly:false,cardIDs:ids)
                 var root=output;root["schema"]="huatustudy.review.v2";root["scope"]=range
-                root["imageManifest"]=manifest;root["statistics"]=m.analytics(ids);root["quality"]=m.quality(ids)
+                root["imageManifest"]=manifest;root["statistics"]=m.analytics(ids);root["quality"]=quality
+                root["studyDateLabel"]=m.reviewDateLabel(ids);root["exportedAt"]=ISO8601DateFormatter().string(from:Date())
+                root["missingQuestions"]=m.missingQuestionRows(ids)
+                root["coverageNote"]="图片完整率仅针对已取得题目详情中的图片引用，不代表缺失题目也已补全。"
                 root["instructions"]="先讲错题，未做跳过，保留原题号。缺图时明确提示，不能凭答案倒推图片。报告题量不等于实际答题卡题量。"
                 let directory=try self.directory()
-                let zip=directory.appendingPathComponent("ChatGPT-复习包.zip")
-                let body="# ChatGPT复习包\n"+status+"\n\n"+m.markdownSafe(m.markdown(wrongOnly:false,cardIDs:ids))
-                var contents=[("study.json",try JSONSerialization.data(withJSONObject:Extraction.redactExport(root),options:[.sortedKeys,.withoutEscapingSlashes])),("image-manifest.json",try JSONSerialization.data(withJSONObject:manifest,options:[.sortedKeys])),("复习说明.md",Data(body.utf8))]
+                let zip=directory.appendingPathComponent("ChatGPT-复习包-"+m.reviewDateLabel(ids)+".zip")
+                let body="# ChatGPT复习包 · "+m.reviewDateLabel(ids)+"\n"+status+"\n\n"+m.markdownSafe(m.markdown(wrongOnly:false,cardIDs:ids))
+                var contents=[("study.json",try JSONSerialization.data(withJSONObject:Extraction.redactExport(root),options:[.sortedKeys,.withoutEscapingSlashes])),("image-manifest.json",try JSONSerialization.data(withJSONObject:manifest,options:[.sortedKeys])),("复习说明.md",Data(body.utf8)),("missing-questions.json",try JSONSerialization.data(withJSONObject:m.missingQuestionRows(ids),options:[.sortedKeys]))]
                 for r in refs{if let raw=m.imageBase64(r.key),let d=Data(base64Encoded:raw),ImageCompletion.checked(d,mime:nil){contents.append(("images/"+r.key+"."+ImageCompletion.fileExtension(d),d))}}
                 try ArchiveFiles.write(contents,to:zip)
-                reviewFile=zip;progress=1;message=status+(available<total ? "；缺图已在清单标记，可直接复习完整题目":"；复习包已生成")
+                reviewFile=zip;progress=1;message=status+((available<total || missingDetails>0) ? "；缺失已在清单标记":"；复习包已生成")
             }catch{self.error="复习包生成失败：\(error.localizedDescription)"}
         }
     }
@@ -207,22 +213,23 @@ final class ImportCancellation:@unchecked Sendable{
             let keys=Set(items.flatMap{Extraction.imageURLs($0["question"] ?? [:]).map{Extraction.imageKey($0)}})
             output["capturedImages"]=m.resolvedImages(keys)
             output["imageEncoding"]="base64；键为原始图片URL的SHA256（HTML &amp; 已还原）"
-            let json=d.appendingPathComponent("学情数据.json")
+            let dateLabel=m.reviewDateLabel(ids)
+            let json=d.appendingPathComponent("学情数据-"+dateLabel+".json")
             try JSONSerialization.data(withJSONObject:Extraction.redactExport(output),options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]).write(to:json,options:.atomic)
-            let md=d.appendingPathComponent("学习报告.md")
+            let md=d.appendingPathComponent("学习报告-"+dateLabel+".md")
             let body="# 分析任务：\(mode)\n\n请按原始题号分析，不补造缺失题目。保留官方解析与个人作答差异。若需要回传，使用 schema=huatustudy.analysis.v1，items 为 questionId、provider、analysis、reason。\n\n"+m.markdownSafe(m.markdown(wrongOnly:wrong,cardIDs:ids))
             try body.write(to:md,atomically:true,encoding:.utf8)
-            let csv=d.appendingPathComponent("练习统计.csv")
+            let csv=d.appendingPathComponent("练习统计-"+dateLabel+".csv")
             func quote(_ s:String)->String{let safe=(s.first.map{"=+-@\t\r".contains($0)} ?? false) ? "'"+s:s;return "\""+safe.replacingOccurrences(of:"\"",with:"\"\"")+"\""}
             let values=m.cards.keys.sorted().compactMap{id -> [String]? in guard let c=m.cards[id] else{return nil};return [m.dayFor(c),Extraction.value(c["name"]),m.subject(c),String(Extraction.cardTotal(c)),Extraction.value(c["right"]),Extraction.value(c["wrong"]),Extraction.value(c["expendTime"]) ]}
             let rows=values.map{$0.map(quote).joined(separator:",")}
             try ("\u{FEFF}日期,练习,学科,题量,正确,错误,作答秒数\n"+rows.joined(separator:"\n")).write(to:csv,atomically:true,encoding:.utf8)
-            let pdf=d.appendingPathComponent("学习报告.pdf")
+            let pdf=d.appendingPathComponent("学习报告-"+dateLabel+".pdf")
             var richPDF=true
             do{try await RichPDF().render(RichPDF.document(output,images:m.resolvedImages(keys)),to:pdf)}catch{richPDF=false;try ReportPDF.write(body,items:items,images:m.resolvedImages(keys),to:pdf)}
-            let xlsx=d.appendingPathComponent("练习统计.xlsx")
+            let xlsx=d.appendingPathComponent("练习统计-"+dateLabel+".xlsx")
             try Workbook.write([["日期","练习","学科","题量","正确","错误","作答秒数"]]+values,to:xlsx)
-            let zip=d.appendingPathComponent("AI学情分析包.zip")
+            let zip=d.appendingPathComponent("AI学情分析包-"+dateLabel+".zip")
             var contents=[("manifest.json",try JSONSerialization.data(withJSONObject:["schema":"huatustudy.bundle.v1","scope":range,"analysisTask":mode,"quality":m.quality(ids)])),("practices.json",try JSONSerialization.data(withJSONObject:Extraction.redactExport(output["practices"] ?? []))),("reports.json",try JSONSerialization.data(withJSONObject:Extraction.redactExport(m.reports))),("analysis.md",Data(body.utf8)),("statistics.json",try JSONSerialization.data(withJSONObject:m.analytics(ids))),("data-quality.json",try JSONSerialization.data(withJSONObject:m.quality(ids)))]
             for (key,raw) in m.resolvedImages(keys){if let bytes=Data(base64Encoded:raw){let ext=bytes.starts(with:[137,80]) ? "png":bytes.starts(with:[255,216]) ? "jpg":bytes.starts(with:[71,73]) ? "gif":"webp";contents.append(("images/"+key+"."+ext,bytes))}}
             try ArchiveFiles.write(contents,to:zip)
@@ -244,7 +251,7 @@ final class ImportCancellation:@unchecked Sendable{
 }
 struct ContentView:View {
     @StateObject var vm=StudyVM()
-    @State private var tab=0
+    @State private var showSettings=false
     @State private var picker=false
     @State private var special=0
     @State private var showLogs=false
@@ -256,13 +263,17 @@ struct ContentView:View {
     @AppStorage("appearance") private var appearance="跟随系统"
     @State private var versionCheck="未检查"
     var body:some View{
-        TabView(selection:$tab){
-            NavigationStack{Dashboard(vm:vm,go:{tab=$0},pick:{special=0;picker=true})}.tabItem{Label("首页",systemImage:"house.fill")}.tag(0)
-            NavigationStack{LibraryView(vm:vm)}.tabItem{Label("学习档案",systemImage:"book.closed.fill")}.tag(1)
-            NavigationStack{StatisticsView(vm:vm)}.tabItem{Label("统计",systemImage:"chart.bar.xaxis")}.tag(2)
-            NavigationStack{AIView(vm:vm,importAI:{special=1;picker=true})}.tabItem{Label("AI协作",systemImage:"sparkles.rectangle.stack")}.tag(3)
-            NavigationStack{
+        NavigationStack{
+            SimpleHome(vm:vm,pick:{special=0;picker=true},settings:{showSettings=true})
+        .navigationDestination(isPresented:$showSettings){
+            Group{
                 List{
+                    Section("进阶功能"){
+                        NavigationLink("学习档案"){LibraryView(vm:vm)}
+                        NavigationLink("详细统计"){StatisticsView(vm:vm)}
+                        NavigationLink("错题管理"){WrongLibrary(vm:vm)}
+                        NavigationLink("其他导出与AI回传"){AIView(vm:vm,importAI:{special=1;picker=true})}
+                    }
                     Section("数据管理"){
                         Button("录入纸质试卷成绩"){manual=true}
                         Button{vm.backup()}label:{Label("生成完整备份",systemImage:"externaldrive.badge.plus")}
@@ -280,23 +291,26 @@ struct ContentView:View {
                         Button{showLogs=true}label:{Label("软件日志",systemImage:"doc.text.magnifyingglass")}
                         Button{guide=true}label:{Label("使用指南",systemImage:"questionmark.circle")}
                         Picker("外观",selection:$appearance){ForEach(["跟随系统","浅色","深色"],id:\.self){Text($0)}}
-                        LabeledContent("版本",value:"1.0.0 · Build 9")
+                        LabeledContent("版本",value:"1.0.0 · Build 10")
                         Button("检查 GitHub 正式发布版本"){Task{versionCheck=await ReleaseCheck.latest()}}
                         Text(versionCheck).font(.caption)
                         Link("查看发布页面",destination:URL(string:"https://github.com/qimeng321/HuatuStudy/releases")!)
                         Button("清空全部学习记录",role:.destructive){confirm=true}
                     }
                     Section{ForEach(vm.shareFiles,id:\.self){u in if u.lastPathComponent.contains("backup"){ShareLink(item:u){Label("分享备份",systemImage:"square.and.arrow.up")}}}}
-                }.navigationTitle("我的")
-            }.tabItem{Label("我的",systemImage:"person.crop.circle")}.tag(4)
-        }.preferredColorScheme(appearance=="浅色" ? .light:appearance=="深色" ? .dark:nil).onAppear{vm.restore()}
+                }.navigationTitle("设置")
+                .toolbar{ToolbarItem(placement:.confirmationAction){Button("完成"){showSettings=false}}}
+            }
+        }
+        }
+.preferredColorScheme(appearance=="浅色" ? .light:appearance=="深色" ? .dark:nil).onAppear{vm.restore()}
         .sheet(isPresented:$picker){DocumentPicker(onPick:{urls in picker=false;if special==0{vm.load(urls)}else if let u=urls.first{if special==1{vm.readSpecial(u,backup:false)}else if special==3{vm.deltaBackup(u)}else{restoreURL=u;restoreConfirm=true}}},onCancel:{picker=false}).ignoresSafeArea()}
         .sheet(isPresented:$showLogs){DiagnosticsView()}
         .sheet(isPresented:$guide){CaptureGuide()}
         .sheet(isPresented:$manual){ManualPracticeView(vm:vm)}
         .sheet(isPresented:Binding(get:{vm.pendingImport != nil},set:{if !$0{vm.discardImport()}})){NavigationStack{List{Text(vm.pendingSummary);if let n=vm.pendingImport{let q=n.quality(Set(n.cards.keys));ForEach(q.keys.sorted(),id:\.self){k in LabeledContent(k,value:String(q[k] ?? 0))}};Button("确认保存"){vm.confirmImport()}.buttonStyle(.borderedProminent);Button("取消",role:.cancel){vm.discardImport()}}.navigationTitle("导入前预览")}.interactiveDismissDisabled()}
         .sheet(isPresented:Binding(get:{vm.pendingAI != nil},set:{if !$0{vm.pendingAI=nil}})){NavigationStack{List{Text(vm.pendingAISummary);Button("确认导入AI分析"){vm.confirmAI()}.buttonStyle(.borderedProminent);Button("取消",role:.cancel){vm.pendingAI=nil}}.navigationTitle("AI导入预览")}.interactiveDismissDisabled()}
-        .onOpenURL{u in if u.isFileURL{tab=0;vm.load([u])}}
+        .onOpenURL{u in if u.isFileURL{showSettings=false;vm.load([u])}}
         .alert("操作提示",isPresented:Binding(get:{!vm.error.isEmpty},set:{if !$0{vm.error=""}})){Button("确定"){vm.error=""}}message:{Text(vm.error)}
         .confirmationDialog("清空本地学习数据？",isPresented:$confirm,titleVisibility:.visible){Button("确认清空",role:.destructive){vm.clear()}}
         .confirmationDialog("备份将替换本机学习记录，确认恢复？",isPresented:$restoreConfirm,titleVisibility:.visible){Button("确认恢复",role:.destructive){if let u=restoreURL{vm.readSpecial(u,backup:true)}}}
