@@ -45,6 +45,7 @@ extension Extraction {
     func dayFor(_ c:Obj)->String {Self.date(c["createTime"]).map{Self.day($0)} ?? "日期未知"}
     static let subjects=["政治理论","常识判断","言语理解","判断推理","数量关系","资料分析","未分类"]
     func subject(_ c:Obj)->String {
+        if let subject=c["subject"] as? String,Self.subjects.contains(subject){return subject}
         let s=Self.value(c["name"])+" "+Self.value(c["points"])
         let map=[("政治","政治理论"),("常识","常识判断"),("言语","言语理解"),("判断","判断推理"),("图形","判断推理"),("类比","判断推理"),("定义","判断推理"),("数量","数量关系"),("资料","资料分析")]
         return map.first{ s.contains($0.0) }?.1 ?? "未分类"
@@ -69,7 +70,7 @@ extension Extraction {
     }
     func stats(_ ids:Set<String>)->(total:Int,right:Int,wrong:Int,other:Int,seconds:Int) {
         var t=0,r=0,w=0,s=0
-        for id in ids {guard let c=cards[id] else{continue};let n=(c["questions"] as? [String] ?? []).count;t+=n;r+=c["right"] as? Int ?? 0;w+=c["wrong"] as? Int ?? 0;s+=c["expendTime"] as? Int ?? 0}
+        for id in ids {guard let c=cards[id] else{continue};let n=Self.cardTotal(c);t+=n;r+=c["right"] as? Int ?? 0;w+=c["wrong"] as? Int ?? 0;s+=c["expendTime"] as? Int ?? 0}
         return (t,r,w,max(0,t-r-w),s)
     }
     func wrongs()->[String:Int] {
@@ -78,9 +79,10 @@ extension Extraction {
         return out
     }
     func quality(_ ids:Set<String>)->[String:Int] {
-        var q=["答题卡计数不一致":0,"判分与答案疑似冲突":0,"知识点缺失":0,"题目详情缺失":0,"题干缺失":0,"选项缺失":0,"答案缺失":0,"解析缺失":0,"图片缺失":0,"错题详情缺失":0,"判分缺失":0]
+        var q=["仅汇总题量（无逐题记录）":0,"答题卡计数不一致":0,"判分与答案疑似冲突":0,"知识点缺失":0,"题目详情缺失":0,"题干缺失":0,"选项缺失":0,"答案缺失":0,"解析缺失":0,"图片缺失":0,"错题详情缺失":0,"判分缺失":0]
         var missingImages=Set<String>()
         for id in ids {guard let c=cards[id] else{continue}
+            if c["summaryOnly"] as? Bool==true{q["仅汇总题量（无逐题记录）",default:0]+=Self.cardTotal(c);continue}
             let ids=c["questions"] as? [String] ?? [];if let r=c["right"] as? Int,let w=c["wrong"] as? Int,let u=c["unanswered"] as? Int,r+w+u != ids.count{q["答题卡计数不一致",default:0]+=1}
             let standards=Set((c["standardAnswers"] as? [Obj] ?? []).compactMap{Self.present($0["answerList"] ?? NSNull()) ? Self.id($0["questionId"]):nil})
             for (i,k) in (c["questions"] as? [String] ?? []).enumerated(){
@@ -109,6 +111,13 @@ extension Extraction {
             var a=annotations[id] ?? [:];var history=a["ai"] as? [Obj] ?? []
             let item:Obj=["provider":provider,"analysis":analysis,"reason":String((row["reason"] as? String ?? "").prefix(2000))]
             if !history.contains(where:{Self.equal($0,item)}){history.append(item);annotate(id,"ai",history);count+=1}
+        }
+        for row in (obj["reportItems"] as? [Obj] ?? []).prefix(1000){
+            guard let id=Self.id(row["reportId"]),reports[id] != nil || history[id] != nil,let text=row["analysis"] as? String,!text.isEmpty,text.count<=30000 else{continue}
+            let provider=(row["provider"] as? String)=="DeepSeek" ? "DeepSeek":"ChatGPT"
+            var record=reportAnnotations[id] ?? [:];var ai=record["ai"] as? [Obj] ?? []
+            let item:Obj=["provider":provider,"analysis":text]
+            if !ai.contains(where:{Self.equal($0,item)}){ai.append(item);record["ai"]=ai;reportAnnotations[id]=record;sequence+=1;reportRevisions[id]=sequence;count+=1}
         }
         return count
     }
@@ -198,6 +207,7 @@ extension Extraction {
         let wrongCounts=wrongs()
         for id in ids{guard var c=cards[id] else{continue};let qs=c["questions"] as? [String] ?? []
             if subjectFilter != "全部" && subject(c) != subjectFilter{next.cards.removeValue(forKey:id);continue}
+            if c["summaryOnly"] as? Bool==true{if filter != "全部" || !topicFilter.isEmpty{next.cards.removeValue(forKey:id)};continue}
             let keep=qs.indices.filter{i in
                 let q=qs[i],a=annotations[q] ?? [:]
                 let topicOK=topicFilter.isEmpty || topic(q).localizedCaseInsensitiveContains(topicFilter)

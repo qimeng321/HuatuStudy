@@ -85,3 +85,12 @@ do{_=try HARStream.add(big,to:Extraction());fatalError("truncated HAR accepted")
 let originalAnalytics=restored.analytics(["9"])
 precondition(originalAnalytics["knownWrong"] as? Int==1)
 print("PASS SQLite isolated round trip, undo, large HAR validation, statistics")
+
+var manual=Extraction()
+try manual.addManual(name:"纸质判断测评",subject:"判断推理",day:Date(),total:40,right:30,wrong:10,seconds:1800)
+precondition(manual.stats(Set(manual.cards.keys)).total==40 && manual.wrongs().isEmpty)
+let external:Obj=["schema":"huatustudy.practice.v1","source":"synthetic training","practices":[["id":"one","name":"练习","items":[["questionId":"1","correctStatus":2,"myAnswer":"A","standardAnswer":"B","question":["stem":"测试","choices":["甲","乙"]]]]]]]
+let externalBytes=try JSONSerialization.data(withJSONObject:external)
+let imported=try manual.add(externalBytes);let duplicateExternal=try manual.add(externalBytes)
+precondition(imported && !duplicateExternal && manual.cards.count==2 && manual.questions.count==1)
+print("PASS manual summaries and standardized practice import")

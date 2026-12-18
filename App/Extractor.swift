@@ -30,7 +30,7 @@ struct Extraction {
     var files = 0
     var entries = 0
     var skipped = 0
-    var questionCount: Int { cards.values.reduce(0) { $0 + ($1["questions"] as? [String] ?? []).count } }
+    var questionCount: Int { cards.values.reduce(0) { $0 + Self.cardTotal($1) } }
     var wrongCount: Int { cards.values.reduce(0) { $0 + ($1["wrong"] as? Int ?? 0) } }
     var matchedCount: Int { cards.values.reduce(0) { n,c in n + (c["questions"] as? [String] ?? []).filter { questions[$0] != nil }.count } }
     enum Failure: LocalizedError { case invalid, tooLarge; var errorDescription: String? { switch self {case .invalid: return "不是有效的 HAR 文件";case .tooLarge: return "文件或单条记录超出安全处理上限，请分批导入"} } }
@@ -41,6 +41,7 @@ struct Extraction {
     @discardableResult mutating func add(_ bytes: Data) throws -> Bool {
         guard bytes.count <= 100_000_000 else {throw Failure.tooLarge}
         let cleanBytes=bytes.starts(with:[0xEF,0xBB,0xBF]) ? Data(bytes.dropFirst(3)):bytes
+        if let root=(try? JSONSerialization.jsonObject(with:cleanBytes)) as? Obj,root["schema"] as? String=="huatustudy.practice.v1"{var next=self;let added=try next.importPractice(cleanBytes);self=next;return added}
         let digest=SHA256.hash(data:cleanBytes).map{String(format:"%02x",$0)}.joined()
         if fingerprints.contains(digest){return false}
         guard let root=(try? JSONSerialization.jsonObject(with: cleanBytes)) as? Obj, let log=root["log"] as? Obj, let es=log["entries"] as? [Obj] else {throw Failure.invalid}
@@ -124,17 +125,17 @@ struct Extraction {
         let practices:[Obj]=cards.keys.sorted().filter{cardIDs?.contains($0) ?? true}.compactMap { key in
             guard var c=cards[key] else{return nil}; let ids=c.removeValue(forKey:"questions") as? [String] ?? []; let answers=c.removeValue(forKey:"answers"), corrects=c.removeValue(forKey:"corrects"), times=c.removeValue(forKey:"times"), standards=c.removeValue(forKey:"standardAnswers") as? [Obj] ?? []
             var sm=[String:Any](); for s in standards {if let id=Self.id(s["questionId"]) {sm[id]=s["answerList"]}}
-            let originalNumbers=c.removeValue(forKey:"originalQuestionNumbers");c["localMetadata"]=paperMetadata[key];c["questionCount"]=ids.count; c["items"]=ids.enumerated().compactMap { i,id -> Obj? in
+            let originalNumbers=c.removeValue(forKey:"originalQuestionNumbers");c["localMetadata"]=paperMetadata[key];c["questionCount"]=Self.cardTotal(cards[key] ?? [:]); c["items"]=ids.enumerated().compactMap { i,id -> Obj? in
                 let status=Self.at(corrects,i) as? Int; if wrongOnly && status != 2 {return nil}
                 var item:Obj=["number":(Self.at(originalNumbers,i) as? Int ?? i+1),"questionId":id,"questionAvailable":questions[id] != nil]
                 item["myAnswer"]=Self.at(answers,i);item["myAnswerLabel"]=Self.answerCode(Self.at(answers,i));item["standardAnswerLabel"]=Self.answerCode(sm[id] ?? questions[id]?["answerList"] ?? questions[id]?["answer"]);item["correctStatus"]=status;item["seconds"]=Self.at(times,i);item["standardAnswer"]=sm[id];item["question"]=questions[id];item["annotation"]=annotations[id];item["fieldSources"]=provenance["question:"+id];return item
             };return c
         }
         let selectedCards=cards.filter{cardIDs?.contains($0.key) ?? true}
-        let count=selectedCards.values.reduce(0){$0+($1["questions"] as? [String] ?? []).count}
+        let count=selectedCards.values.reduce(0){$0+Self.cardTotal($1)}
         let matched=selectedCards.values.reduce(0){n,c in n+(c["questions"] as? [String] ?? []).filter{questions[$0] != nil}.count}
         let used=Set(cards.values.flatMap{$0["questions"] as? [String] ?? []})
-        return ["schemaVersion":1,"dataCoverage":"缺失不等于未学习；作答用时不是总学习时长。","reportAnnotations":reportAnnotations.filter{reports[$0.key] != nil || history[$0.key] != nil},"source":"华图在线个人学习记录（本地HAR）","wrongOnly":wrongOnly,"practices":practices,"dailyReports":reports,"reportHistory":history,"unmatchedQuestions":(wrongOnly || cardIDs != nil) ? [] : questions.keys.sorted().filter{!used.contains($0)}.compactMap{questions[$0]},"summary":["files":files,"entries":entries,"matched":matched,"questionCount":count,"wrongCount":selectedCards.values.reduce(0){$0+($1["wrong"] as? Int ?? 0)},"skippedResponses":skipped,"relevantResponses":relevant,"missingBodies":missingBodies,"rejectedResponses":rejectedResponses]]
+        return ["schemaVersion":1,"dataCoverage":"缺失不等于未学习；作答用时不是总学习时长。","reportAnnotations":reportAnnotations.filter{reports[$0.key] != nil || history[$0.key] != nil},"source":"学情助手个人学习记录（离线导入）","wrongOnly":wrongOnly,"practices":practices,"dailyReports":reports,"reportHistory":history,"unmatchedQuestions":(wrongOnly || cardIDs != nil) ? [] : questions.keys.sorted().filter{!used.contains($0)}.compactMap{questions[$0]},"summary":["files":files,"entries":entries,"matched":matched,"questionCount":count,"wrongCount":selectedCards.values.reduce(0){$0+($1["wrong"] as? Int ?? 0)},"skippedResponses":skipped,"relevantResponses":relevant,"missingBodies":missingBodies,"rejectedResponses":rejectedResponses]]
     }
     func markdown(wrongOnly: Bool, cardIDs:Set<String>?=nil) -> String {
         let result=export(wrongOnly:wrongOnly,cardIDs:cardIDs);let summary=result["summary"] as? Obj ?? [:];var out="# 华图个性化辅导 · 学习数据\n\n练习 \((result["practices"] as? [Obj] ?? []).count) 套；原始题量 \(Self.value(summary["questionCount"]))；错题 \(Self.value(summary["wrongCount"]))；题目匹配 \(Self.value(summary["matched"]))/\(Self.value(summary["questionCount"]))。\n答案编码保留原始值（单选 1/2/3/4 对应 A/B/C/D）；状态 1 正确、2 错误，其余保留原值。\n\n"

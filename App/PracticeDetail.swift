@@ -76,7 +76,7 @@ struct LibraryView:View{
                         HStack{
                             Image(systemName:"list.clipboard").font(.title2).foregroundStyle(accent).padding(9).background(accent.opacity(0.09),in:RoundedRectangle(cornerRadius:10))
                             VStack(alignment:.leading,spacing:5){Text(vm.model.titleFor(id)).font(.subheadline.bold());Text(vm.model.subject(c)+" · "+vm.model.dayFor(c)).font(.caption).foregroundStyle(.secondary);Text("详情 \((c["questions"] as? [String] ?? []).filter{vm.model.questions[$0] != nil}.count)/\((c["questions"] as? [String] ?? []).count)").font(.caption2)}
-                            Spacer();let n=(c["questions"] as? [String] ?? []).count
+                            Spacer();let n=Extraction.cardTotal(c)
                             Text(n>0 ? String(format:"%.0f%%",100*Double(c["right"] as? Int ?? 0)/Double(n)):"—").foregroundStyle(.green).font(.headline.monospacedDigit())
                         }
                     }.swipeActions{Button("移至回收站",role:.destructive){vm.remove(id)}}
@@ -100,8 +100,9 @@ struct PracticeDetail:View{
                 Button("编辑名称、标签和备注"){editPaper=true}.font(.caption)
                 if let meta=vm.model.paperMetadata[cardID]{Text(Extraction.value(meta["tags"])).font(.caption);Text(Extraction.value(meta["note"])).font(.caption)}
                 Text(vm.model.dayFor(card)).font(.caption).foregroundStyle(.secondary)
-                HStack{Metric(title:"总题量",value:"\(ids.count)");Metric(title:"正确率",value:ids.isEmpty ? "—":String(format:"%.0f%%",100*Double(card["right"] as? Int ?? 0)/Double(ids.count)),color:.green);Metric(title:"错题数",value:Extraction.value(card["wrong"]),color:.red)}
-                ProgressView(value:Double(card["right"] as? Int ?? 0),total:Double(max(1,ids.count))).tint(.green)
+                HStack{Metric(title:"总题量",value:"\(Extraction.cardTotal(card))");Metric(title:"正确率",value:Extraction.cardTotal(card)==0 ? "—":String(format:"%.0f%%",100*Double(card["right"] as? Int ?? 0)/Double(Extraction.cardTotal(card))),color:.green);Metric(title:"错题数",value:Extraction.value(card["wrong"]),color:.red)}
+                if card["summaryOnly"] as? Bool==true{Text("手动汇总记录，没有逐题详情，不列入补抓任务。").font(.caption).foregroundStyle(.secondary)}
+                ProgressView(value:Double(card["right"] as? Int ?? 0),total:Double(max(1,Extraction.cardTotal(card)))).tint(.green)
                 LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:8)){
                     ForEach(ids.indices,id:\.self){i in
                         NavigationLink{QuestionView(vm:vm,id:ids[i],cardID:cardID,index:i)}label:{
@@ -191,7 +192,7 @@ struct ReportsView:View{
     @ObservedObject var vm:StudyVM
     var body:some View{
         List{ForEach(Set(vm.model.reports.keys).union(vm.model.history.keys).sorted(by:>),id:\.self){id in
-            NavigationLink{ReportDetailView(report:vm.model.reports[id] ?? vm.model.history[id] ?? [:],complete:vm.model.reports[id] != nil)}label:{VStack(alignment:.leading){Text("辅导报告 "+id).font(.headline);Text(vm.model.reports[id]==nil ? "缺少详细报告":"已捕获详细报告").font(.caption).foregroundStyle(vm.model.reports[id]==nil ? Color.orange:Color.green)}}
+            NavigationLink{ReportDetailView(report:vm.model.reports[id] ?? vm.model.history[id] ?? [:],complete:vm.model.reports[id] != nil,analysis:vm.model.reportAnnotations[id]?["ai"] as? [Obj] ?? [])}label:{VStack(alignment:.leading){Text("辅导报告 "+id).font(.headline);Text(vm.model.reports[id]==nil ? "缺少详细报告":"已捕获详细报告").font(.caption).foregroundStyle(vm.model.reports[id]==nil ? Color.orange:Color.green)}}
         }}.navigationTitle("每日辅导报告")
     }
     func render(_ obj:Obj)->String{guard let d=try? JSONSerialization.data(withJSONObject:obj,options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]) else{return "无法显示"};return String(data:d,encoding:.utf8) ?? ""}
@@ -216,7 +217,7 @@ struct StatisticsView:View{
             Picker("范围",selection:$scope){ForEach(["近7天","近30天","全部"],id:\.self){Text($0)}}.pickerStyle(.segmented)
             Panel{HStack{Metric(title:"做题数",value:"\(s.total)");Metric(title:"正确率",value:s.total==0 ? "—":String(format:"%.1f%%",100*Double(s.right)/Double(s.total)),color:.green);Metric(title:"错题",value:"\(s.wrong)",color:.red)}
                 Text("作答记录 \(s.seconds/60) 分钟 · 非总学习时间").font(.caption).foregroundStyle(.secondary)}
-            Panel{Text("正确率趋势").font(.headline);Chart{ForEach(grouped.keys.filter{$0 != "日期未知"}.sorted(),id:\.self){day in let cs=grouped[day] ?? [];let n=cs.reduce(0){$0+($1["questions"] as? [String] ?? []).count};let right=cs.reduce(0){$0+($1["right"] as? Int ?? 0)};if n>0{LineMark(x:.value("日期",day),y:.value("正确率",100*Double(right)/Double(n))).foregroundStyle(accent);PointMark(x:.value("日期",day),y:.value("正确率",100*Double(right)/Double(n))).foregroundStyle(accent)}}}.chartYScale(domain:0...100).frame(height:190)}
+            Panel{Text("正确率趋势").font(.headline);Chart{ForEach(grouped.keys.filter{$0 != "日期未知"}.sorted(),id:\.self){day in let cs=grouped[day] ?? [];let n=cs.reduce(0){$0+Extraction.cardTotal($1)};let right=cs.reduce(0){$0+($1["right"] as? Int ?? 0)};if n>0{LineMark(x:.value("日期",day),y:.value("正确率",100*Double(right)/Double(n))).foregroundStyle(accent);PointMark(x:.value("日期",day),y:.value("正确率",100*Double(right)/Double(n))).foregroundStyle(accent)}}}.chartYScale(domain:0...100).frame(height:190)}
             Panel{let a=vm.model.advanced(ids);Text("答题速度与复习效果").font(.headline);LabeledContent("有效单题耗时样本",value:String(a.timed));LabeledContent("平均 / 中位用时",value:a.timed==0 ? "—":String(format:"%.1f / %.1f 秒",a.mean,a.median));LabeledContent("有日期的重复作答题",value:String(a.repeated));LabeledContent("首次错最近对",value:String(a.recovered));LabeledContent("首次及最近均错",value:String(a.persistent))}
             Panel{Text("知识点统计").font(.headline);ForEach(vm.model.knowledgeStats(ids).prefix(40),id:\.0){row in VStack(alignment:.leading){Text(row.0).font(.caption);Text("\(row.2)/\(row.1) 正确");ProgressView(value:Double(row.2),total:Double(max(1,row.1)))}}}
             Panel{Text("学科表现").font(.headline);ForEach(Extraction.subjects,id:\.self){subject in let part=ids.filter{vm.model.subject(vm.model.cards[$0] ?? [:])==subject};let st=vm.model.stats(part);if st.total>0{HStack{Text(subject);Spacer();Text("\(st.total)题 · "+String(format:"%.1f%%",100*Double(st.right)/Double(st.total))).font(.caption)};ProgressView(value:Double(st.right),total:Double(st.total))}}}
@@ -261,7 +262,7 @@ struct AIView:View{
                 Text("格式：schema=huatustudy.analysis.v1；items 数组包含 questionId、provider、analysis、reason。未知题号及重复解析自动跳过。").font(.caption)
                 NavigationLink("分析历史"){List{ForEach(vm.model.annotations.keys.filter{vm.model.annotations[$0]?["ai"] != nil}.sorted(),id:\.self){id in NavigationLink{QuestionView(vm:vm,id:id)}label:{Text("题目 "+id)}}}}
             }
-            Section{Text(vm.message).font(.caption)}
+            Section{if vm.busy{ProgressView("正在处理文件")};Text(vm.message).font(.caption)}
         }.navigationTitle("AI协作").onChange(of:mode){_,v in if v=="晨读复习包"{scope="昨天";wrong=true}else if v=="错题精讲包"{wrong=true}else if v=="晚间复盘包"{scope="今天";wrong=false}else if v=="阶段分析包"{scope="近30天";wrong=false}else if v=="完整学习档案"{scope="全部";wrong=false}}
     }
 }

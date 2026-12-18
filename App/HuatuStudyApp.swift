@@ -99,6 +99,7 @@ final class ImportCancellation:@unchecked Sendable{
         let access=baseURL.startAccessingSecurityScopedResource();defer{if access{baseURL.stopAccessingSecurityScopedResource()}}
         do{let delta=try BackupDelta.create(base:Data(contentsOf:baseURL),current:StudyStore.encode(model));let url=try directory().appendingPathComponent("HuatuStudy-delta-backup.json");try delta.write(to:url,options:.atomic);shareFiles=[url];message="增量备份已生成，恢复时须先恢复所选基础备份。"}catch{self.error="无法生成增量备份，请选择本工具生成的完整备份。"}
     }
+    func addManual(name:String,subject:String,date:Date,total:Int,right:Int,wrong:Int,seconds:Int?)->Bool{do{var next=model;try next.addManual(name:name,subject:subject,day:date,total:total,right:right,wrong:wrong,seconds:seconds);if commit(next){undo=nil;return true}}catch{self.error="请检查名称、题量、正确数及错误数"};return false}
     func undoImport(){if let old=undo,commit(old){undo=nil;message="已撤销最近导入"}}
     func annotate(_ id:String,_ key:String,_ value:Any){var next=model;next.annotate(id,key,value);if commit(next){undo=nil}}
     func remove(_ id:String){var next=model;next.trash[id]=next.cards.removeValue(forKey:id);if commit(next){undo=nil}}
@@ -118,11 +119,13 @@ final class ImportCancellation:@unchecked Sendable{
     func directory() throws->URL {let d=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true);try FileManager.default.createDirectory(at:d,withIntermediateDirectories:true);return d}
     func backup(){do{let u=try directory().appendingPathComponent("HuatuStudy-backup.json");try StudyStore.encode(model).write(to:u,options:[.atomic,.completeFileProtectionUnlessOpen]);shareFiles=[u]}catch{self.error="备份生成失败"}}
     func makeExport(ids:Set<String>,range:String,from:Date,to:Date,wrong:Bool,mode:String,filter:String="全部",topic:String="",subject:String="全部"){
-        shareFiles=[];preview="";exportSnapshot=[:];exportReportSnapshot=[:]
+        guard !busy && pendingImport==nil && pendingAI==nil else{return}
+        shareFiles=[];preview="";exportSnapshot=[:];exportReportSnapshot=[:];busy=true;message="正在生成导出文件"
+        Task { defer{busy=false}
         do{
             let d=try directory();let m=model.scoped(ids,range:range,from:from,to:to).specialized(ids,filter:filter,topicFilter:topic,subjectFilter:subject)
             var output=m.export(wrongOnly:wrong,cardIDs:ids)
-            output["quality"]=m.quality(ids);output["scope"]=range;output["analysisTask"]=mode
+            output["quality"]=m.quality(ids);output["statistics"]=m.analytics(ids);output["scope"]=range;output["analysisTask"]=mode
             output["reportScopeNote"]="日期未知的报告仅在全部范围导出；不能据此判断当日没有学习。"
             let items=(output["practices"] as? [Obj] ?? []).flatMap{$0["items"] as? [Obj] ?? []}
             let keys=Set(items.flatMap{Extraction.imageURLs($0["question"] ?? [:]).map{Extraction.imageKey($0)}})
@@ -135,22 +138,24 @@ final class ImportCancellation:@unchecked Sendable{
             try body.write(to:md,atomically:true,encoding:.utf8)
             let csv=d.appendingPathComponent("练习统计.csv")
             func quote(_ s:String)->String{let safe=(s.first.map{"=+-@\t\r".contains($0)} ?? false) ? "'"+s:s;return "\""+safe.replacingOccurrences(of:"\"",with:"\"\"")+"\""}
-            let values=m.cards.keys.sorted().compactMap{id -> [String]? in guard let c=m.cards[id] else{return nil};return [m.dayFor(c),Extraction.value(c["name"]),m.subject(c),String((c["questions"] as? [String] ?? []).count),Extraction.value(c["right"]),Extraction.value(c["wrong"]),Extraction.value(c["expendTime"]) ]}
+            let values=m.cards.keys.sorted().compactMap{id -> [String]? in guard let c=m.cards[id] else{return nil};return [m.dayFor(c),Extraction.value(c["name"]),m.subject(c),String(Extraction.cardTotal(c)),Extraction.value(c["right"]),Extraction.value(c["wrong"]),Extraction.value(c["expendTime"]) ]}
             let rows=values.map{$0.map(quote).joined(separator:",")}
             try ("\u{FEFF}日期,练习,学科,题量,正确,错误,作答秒数\n"+rows.joined(separator:"\n")).write(to:csv,atomically:true,encoding:.utf8)
             let pdf=d.appendingPathComponent("学习报告.pdf")
-            try ReportPDF.write(body,items:items,images:m.resolvedImages(keys),to:pdf)
+            var richPDF=true
+            do{try await RichPDF().render(RichPDF.document(output,images:m.resolvedImages(keys)),to:pdf)}catch{richPDF=false;try ReportPDF.write(body,items:items,images:m.resolvedImages(keys),to:pdf)}
             let xlsx=d.appendingPathComponent("练习统计.xlsx")
             try Workbook.write([["日期","练习","学科","题量","正确","错误","作答秒数"]]+values,to:xlsx)
             let zip=d.appendingPathComponent("AI学情分析包.zip")
-            var contents=[("manifest.json",try JSONSerialization.data(withJSONObject:["schema":"huatustudy.bundle.v1","scope":range,"analysisTask":mode,"quality":m.quality(ids)])),("practices.json",try JSONSerialization.data(withJSONObject:Extraction.redactExport(output["practices"] ?? []))),("reports.json",try JSONSerialization.data(withJSONObject:Extraction.redactExport(m.reports))),("analysis.md",Data(body.utf8))]
+            var contents=[("manifest.json",try JSONSerialization.data(withJSONObject:["schema":"huatustudy.bundle.v1","scope":range,"analysisTask":mode,"quality":m.quality(ids)])),("practices.json",try JSONSerialization.data(withJSONObject:Extraction.redactExport(output["practices"] ?? []))),("reports.json",try JSONSerialization.data(withJSONObject:Extraction.redactExport(m.reports))),("analysis.md",Data(body.utf8)),("statistics.json",try JSONSerialization.data(withJSONObject:m.analytics(ids))),("data-quality.json",try JSONSerialization.data(withJSONObject:m.quality(ids)))]
             for (key,raw) in m.resolvedImages(keys){if let bytes=Data(base64Encoded:raw){let ext=bytes.starts(with:[137,80]) ? "png":bytes.starts(with:[255,216]) ? "jpg":bytes.starts(with:[71,73]) ? "gif":"webp";contents.append(("images/"+key+"."+ext,bytes))}}
             try ArchiveFiles.write(contents,to:zip)
             shareFiles=[json,md,pdf,csv,xlsx,zip];preview=body
             if !wrong && filter=="全部" && topic.isEmpty && subject=="全部"{exportSnapshot=Dictionary(uniqueKeysWithValues:m.cards.keys.map{($0,model.revisions[$0] ?? 0)});exportReportSnapshot=Dictionary(uniqueKeysWithValues:m.reports.keys.map{($0,model.reportRevisions[$0] ?? 0)})}
-            message="已生成6种文件。分享成功后可手动标记已导出。"
+            message=richPDF ? "已生成6种文件，含图文公式PDF。分享成功后可标记。":"已生成6种文件；富文本PDF渲染未成功，已使用基础图文PDF，请检查公式。"
             Diagnostics.shared.add(.exportFinished,["cards":ids.count,"wrongOnly":wrong ? 1:0])
         }catch{self.error="导出失败：\(error.localizedDescription)";Diagnostics.shared.add(.exportFailed)}
+        }
     }
     func mark(_ ids:Set<String>,mode:String){
         guard !exportSnapshot.isEmpty || !exportReportSnapshot.isEmpty else{return}
@@ -168,6 +173,7 @@ struct ContentView:View {
     @State private var special=0
     @State private var showLogs=false
     @State private var guide=false
+    @State private var manual=false
     @State private var confirm=false
     @State private var restoreURL:URL?
     @State private var restoreConfirm=false
@@ -182,6 +188,7 @@ struct ContentView:View {
             NavigationStack{
                 List{
                     Section("数据管理"){
+                        Button("录入纸质试卷成绩"){manual=true}
                         Button{vm.backup()}label:{Label("生成完整备份",systemImage:"externaldrive.badge.plus")}
                         Button{special=2;picker=true}label:{Label("恢复备份",systemImage:"arrow.counterclockwise")}
                         Button{special=3;picker=true}label:{Label("生成增量备份（选择基础备份）",systemImage:"externaldrive.badge.plus")}
@@ -210,6 +217,7 @@ struct ContentView:View {
         .sheet(isPresented:$picker){DocumentPicker(onPick:{urls in picker=false;if special==0{vm.load(urls)}else if let u=urls.first{if special==1{vm.readSpecial(u,backup:false)}else if special==3{vm.deltaBackup(u)}else{restoreURL=u;restoreConfirm=true}}},onCancel:{picker=false}).ignoresSafeArea()}
         .sheet(isPresented:$showLogs){DiagnosticsView()}
         .sheet(isPresented:$guide){CaptureGuide()}
+        .sheet(isPresented:$manual){ManualPracticeView(vm:vm)}
         .sheet(isPresented:Binding(get:{vm.pendingImport != nil},set:{if !$0{vm.discardImport()}})){NavigationStack{List{Text(vm.pendingSummary);if let n=vm.pendingImport{let q=n.quality(Set(n.cards.keys));ForEach(q.keys.sorted(),id:\.self){k in LabeledContent(k,value:String(q[k] ?? 0))}};Button("确认保存"){vm.confirmImport()}.buttonStyle(.borderedProminent);Button("取消",role:.cancel){vm.discardImport()}}.navigationTitle("导入前预览")}.interactiveDismissDisabled()}
         .sheet(isPresented:Binding(get:{vm.pendingAI != nil},set:{if !$0{vm.pendingAI=nil}})){NavigationStack{List{Text(vm.pendingAISummary);Button("确认导入AI分析"){vm.confirmAI()}.buttonStyle(.borderedProminent);Button("取消",role:.cancel){vm.pendingAI=nil}}.navigationTitle("AI导入预览")}.interactiveDismissDisabled()}
         .onOpenURL{u in if u.isFileURL{tab=0;vm.load([u])}}
