@@ -22,7 +22,7 @@ struct SimpleHome:View{
                 HStack(alignment:.center){
                     VStack(alignment:.leading,spacing:4){Text("学情助手").font(.largeTitle.bold());Text("试题抓包 · 一键复习").font(.subheadline).foregroundStyle(.secondary)}
                     Spacer()
-                    Text("B12").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                    Text("B13").font(.caption2.monospaced()).foregroundStyle(.secondary)
                 }
                 VStack(alignment:.leading,spacing:18){
                     HStack{
@@ -47,7 +47,13 @@ struct SimpleHome:View{
                     coverage("题目详情",matched,stats.total)
                     coverage("已知题图",cached,refs.count)
                     if stats.total>matched{Text("还有 \(stats.total-matched) 道题缺详情。图片数量仅统计已取得的题目。").font(.caption).foregroundStyle(.orange)}
-                    if !vm.imageFailures.isEmpty{Text("\(vm.imageFailures.count) 张图片未补全，可再次尝试。").font(.caption).foregroundStyle(.orange)}
+                    if !vm.imageFailures.isEmpty{
+                        DisclosureGroup("\(vm.imageFailures.count) 张图片未补全"){
+                            ForEach(Array(Set(vm.imageFailures.values)).sorted(),id:\.self){reason in
+                                LabeledContent(reason,value:String(vm.imageFailures.values.filter{$0==reason}.count)).font(.caption)
+                            }
+                        }.font(.caption).foregroundStyle(.orange)
+                    }
                     if let u=vm.reviewFile{
                         ShareLink(item:u){Label("分享给 ChatGPT",systemImage:"square.and.arrow.up").font(.headline).frame(maxWidth:.infinity).padding(.vertical,9)}.buttonStyle(.borderedProminent)
                         Button("重新补图并生成"){generate()}.font(.subheadline).frame(maxWidth:.infinity).disabled(vm.busy)

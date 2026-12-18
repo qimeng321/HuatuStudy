@@ -11,6 +11,17 @@ enum ImageCompletion {
         guard let c=URLComponents(url:url,resolvingAgainstBaseURL:false),c.scheme?.lowercased()=="https",let h=c.host?.lowercased(),hosts.contains(h),c.user==nil,c.password==nil,c.port==nil || c.port==443,c.fragment==nil else{return false}
         return true
     }
+    // Upgrade only the observed legacy public image host. Never send HTTP requests,
+    // never rewrite the original reference or its cache key.
+    static func requestURL(_ original:URL)->URL?{
+        if allowed(original){return original}
+        guard var c=URLComponents(url:original,resolvingAgainstBaseURL:false),
+              c.scheme?.lowercased()=="http",c.host?.lowercased()=="tiku.huatu.com",
+              c.user==nil,c.password==nil,c.port==nil || c.port==80,c.fragment==nil else{return nil}
+        c.scheme="https";c.port=nil
+        guard let u=c.url,allowed(u) else{return nil}
+        return u
+    }
     static func checked(_ data:Data,mime:String?)->Bool{
         guard data.count<=maxBytes,Extraction.validImage(data),mime.map({Extraction.allowedImage($0) || $0.lowercased()=="application/octet-stream"}) ?? true,
               let source=CGImageSourceCreateWithData(data as CFData,nil),CGImageSourceGetCount(source)>0,
@@ -60,18 +71,20 @@ enum ImageCompletion {
         return URLSession(configuration:cfg,delegate:NoRedirect(),delegateQueue:nil)
     }
     static func fetch(_ ref:Reference,session:URLSession)async->Result{
-        guard let url=URL(string:ref.url),allowed(url) else{return .failure("不支持的图片地址")}
+        guard let original=URL(string:ref.url),let url=requestURL(original) else{return .failure("不支持的图片地址")}
+        let upgraded=original.scheme?.lowercased()=="http"
+        let prefix=upgraded ? "HTTP转HTTPS后：":""
         var req=URLRequest(url:url);req.httpMethod="GET";req.setValue("image/png,image/jpeg,image/gif,image/webp,application/octet-stream",forHTTPHeaderField:"Accept")
         do{
             let (stream,response)=try await session.bytes(for:req)
             guard let http=response as? HTTPURLResponse else{return .failure("无HTTP响应")}
-            guard http.statusCode==200 else{return .failure("HTTP \(http.statusCode)")}
+            guard http.statusCode==200 else{return .failure(prefix+"HTTP \(http.statusCode)")}
             guard response.expectedContentLength<=Int64(maxBytes) else{return .failure("超过单张8MB限制")}
             var data=Data()
             for try await b in stream{if Task.isCancelled{return .failure("已取消")};guard data.count<maxBytes else{return .failure("超过单张8MB限制")};data.append(b)}
             guard checked(data,mime:response.mimeType) else{return .failure("图片格式、尺寸或完整性校验失败")}
             return .data(data)
-        }catch let e as URLError{return .failure("网络错误 \(e.code.rawValue)")}
+        }catch let e as URLError{return .failure(prefix+"网络错误 \(e.code.rawValue)")}
         catch{return .failure("下载失败")}
     }
     static func batch(_ refs:[Reference],session:URLSession)async->[(Reference,Result)]{

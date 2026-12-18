@@ -147,7 +147,7 @@ let dailyRepeat=try daily.add(dailyBytes)
 precondition(!dailyRepeat)
 var replay=daily
 replay.cards=[:]
-replay.fingerprints=Set(replay.fingerprints.filter{!$0.hasPrefix("parser12:")})
+replay.fingerprints=Set(replay.fingerprints.filter{!$0.hasPrefix("parser13:")})
 let repaired=try replay.add(dailyBytes)
 precondition(repaired && replay.cards.count==1 && replay.files==1)
 let replayAgain=try replay.add(dailyBytes)
@@ -170,3 +170,20 @@ precondition(moved.cards["future-attempt"] != nil && moved.unknownResponses==2)
 let movedDuplicate=try moved.add(movedBytes)
 precondition(!movedDuplicate)
 print("PASS content-based recognition, changed endpoint paths, nested wrappers and false-positive rejection")
+
+
+// Legacy image links retain their exact original cache key, while the outgoing
+// request uses HTTPS and the original path/query. Do not permit HTTP networking.
+let legacyURL=URL(string:"http://tiku.huatu.com/images/sample%20image.png?width=200&height=90")!
+let upgradedURL=ImageCompletion.requestURL(legacyURL)
+precondition(upgradedURL?.absoluteString=="https://tiku.huatu.com/images/sample%20image.png?width=200&height=90")
+precondition(ImageCompletion.requestURL(URL(string:"http://tiku.huatu.com:80/sample.png")!)?.absoluteString=="https://tiku.huatu.com/sample.png")
+precondition(ImageCompletion.requestURL(URL(string:"http://tiku.huatu.com.example.org/sample.png")!)==nil)
+precondition(ImageCompletion.requestURL(URL(string:"http://user:secret@tiku.huatu.com/sample.png")!)==nil)
+precondition(ImageCompletion.requestURL(URL(string:"http://tiku.huatu.com:8080/sample.png")!)==nil)
+precondition(ImageCompletion.requestURL(URL(string:"http://example.org/sample.png")!)==nil)
+precondition(Extraction.imageKey(legacyURL.absoluteString) != Extraction.imageKey(upgradedURL!.absoluteString))
+var legacyImageModel=Extraction()
+legacyImageModel.processEntries([["request":["url":legacyURL.absoluteString],"response":["status":200,"content":["mimeType":"image/png","encoding":"base64","text":validPNG.base64EncodedString()]]]])
+precondition(legacyImageModel.imageBase64(Extraction.imageKey(legacyURL.absoluteString))==validPNG.base64EncodedString())
+print("PASS legacy HTTP image HTTPS upgrade, original cache key and captured image reuse")

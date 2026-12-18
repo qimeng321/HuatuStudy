@@ -45,7 +45,7 @@ struct Extraction {
         let id=path.dropFirst(prefix.count)
         return !id.isEmpty && id.utf8.allSatisfy{(48...57).contains($0)}
     }
-    static func replayKey(_ digest:String)->String{"parser12:"+digest}
+    static func replayKey(_ digest:String)->String{"parser13:"+digest}
     @discardableResult mutating func add(_ bytes: Data) throws -> Bool {
         guard bytes.count <= 100_000_000 else {throw Failure.tooLarge}
         let cleanBytes=bytes.starts(with:[0xEF,0xBB,0xBF]) ? Data(bytes.dropFirst(3)):bytes
@@ -68,10 +68,10 @@ struct Extraction {
     }
     mutating func processEntries(_ es:[Obj]) {
         for e in es {
-            guard let req=e["request"] as? Obj,let url=req["url"] as? String,let u=URL(string:url),u.scheme=="https" else{continue}
+            guard let req=e["request"] as? Obj,let url=req["url"] as? String,let u=URL(string:url) else{continue}
             let path=u.path
-            if Self.imageHost(u.host),let response=e["response"] as? Obj,let status=response["status"] as? Int,(200..<300).contains(status),let content=response["content"] as? Obj,let mime=content["mimeType"] as? String,Self.allowedImage(mime),content["encoding"] as? String=="base64",let raw=content["text"] as? String,raw.count<12_000_000,let decoded=Data(base64Encoded:raw),Self.validImage(decoded),images.values.reduce(0,{$0+$1.utf8.count})+raw.utf8.count<80_000_000 {storeImage(key:Self.imageKey(url),raw:raw,bytes:decoded);continue}
-            guard let host=u.host?.lowercased(),host=="huatu.com" || host.hasSuffix(".huatu.com") else{continue}
+            if (u.scheme=="https" && Self.imageHost(u.host)) || (u.scheme=="http" && u.host?.lowercased()=="tiku.huatu.com" && ImageCompletion.requestURL(u) != nil),let response=e["response"] as? Obj,let status=response["status"] as? Int,(200..<300).contains(status),let content=response["content"] as? Obj,let mime=content["mimeType"] as? String,Self.allowedImage(mime),content["encoding"] as? String=="base64",let raw=content["text"] as? String,raw.count<12_000_000,let decoded=Data(base64Encoded:raw),Self.validImage(decoded),images.values.reduce(0,{$0+$1.utf8.count})+raw.utf8.count<80_000_000 {storeImage(key:Self.imageKey(url),raw:raw,bytes:decoded);continue}
+            guard u.scheme=="https",let host=u.host?.lowercased(),host=="huatu.com" || host.hasSuffix(".huatu.com") else{continue}
             let reportPath=path=="/c/v1/tutorship/today/report" || path.hasPrefix("/c/v1/tutorship/report/detail/") || path=="/c/v1/stage/report/list"
             let known=path=="/q/v4/questions" || Self.practicePath(path) || reportPath
             guard let response=e["response"] as? Obj,let status=response["status"] as? Int,(200..<300).contains(status) else{if known{relevant+=1;rejectedResponses+=1};continue}
